@@ -269,6 +269,27 @@ def main():
                   {"pos.x", "alt", "range.down", "att.roll"} <= keys and "paths" in meta["extras"]
                   and any(e[1].startswith("PI: ") for e in ev),
                   "%.0f s, %d channels, %d events" % (meta["duration_s"], len(keys), len(ev)))
+
+        # takeoff from the phone, from the ground: switch on Pi, motors off, long-press takeoff.
+        # Either it takes off (the EKF kept a position on the ground) or it is refused and the
+        # motors are not left running on the ground.
+        for _ in range(5):
+            rc(1100, 1000); time.sleep(0.2)
+        for _ in range(5):
+            rc(1800, 1000); time.sleep(0.2)
+        s = wait(lambda s: s["mode"] == "GUIDED", 10)
+        r = api("/api/cmd", {"cmd": "takeoff"})
+        print("   phone takeoff from the ground:", r)
+        if r["ok"]:
+            s = wait(lambda s: s["alt"] is not None and s["alt"] > 0.7, 20)
+            check("phone takeoff from the ground climbs", s["armed"] and s["alt"] > 0.7, "alt=%s" % s["alt"])
+            api("/api/cmd", {"cmd": "land"})
+            wait(lambda s: not s["armed"], 40)
+        else:
+            time.sleep(7)
+            s = state()
+            check("phone takeoff from the ground refused cleanly, motors not left on",
+                  not s["armed"], r["msg"])
     finally:
         for pr in procs:
             if isinstance(pr, threading.Event):

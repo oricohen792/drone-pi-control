@@ -18,7 +18,9 @@
   #connect { padding:18px; font-size:22px; background:#2471a3; }
   #connect.on { background:#444; }
   .row2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-  #takeoff { background:var(--ok); padding:20px 6px; font-size:21px; }
+  #takeoff { background:var(--ok); padding:14px 6px; font-size:21px; position:relative; overflow:hidden; user-select:none; -webkit-user-select:none; }
+  #takeoff small { display:block; font-size:12px; font-weight:400; opacity:.85; }
+  #takeoff .fill { position:absolute; inset:0; width:0; background:#ffffff33; pointer-events:none; }
   #land { background:var(--warn); padding:20px 6px; font-size:21px; }
   .pad { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
   .pad button { background:var(--btn); padding:20px 4px; font-size:20px; }
@@ -48,7 +50,7 @@
   <button id="connect" onclick="toggleConnect()">התחבר</button>
 
   <div class="row2">
-    <button id="takeoff" onclick="cmd('takeoff')">המראה</button>
+    <button id="takeoff"><span class="fill" id="tfill"></span>המראה<small>החזק 2 שניות</small></button>
     <button id="land" onclick="cmd('land')">נחיתה</button>
   </div>
 
@@ -110,6 +112,23 @@ async function cmd(c){
   } catch(e){ toast('הקשר עם הרחפן לא זמין כרגע'); }
 }
 document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => cmd(b.dataset.c));
+// takeoff: press and hold 2 s (it may start the motors), so it never happens by a stray tap
+(function(){
+  const b = $('takeoff'), f = $('tfill'); let t0 = 0, timer = null;
+  const stop = () => { clearInterval(timer); timer = null; f.style.width = '0'; };
+  b.addEventListener('pointerdown', e => {
+    if (b.disabled) return; e.preventDefault(); t0 = Date.now();
+    timer = setInterval(() => {
+      const p = Math.min(1, (Date.now() - t0) / 2000); f.style.width = (p * 100) + '%';
+      if (p >= 1) { stop(); cmd('takeoff'); }
+    }, 50);
+  });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, () => {
+    if (timer && Date.now() - t0 < 2000) toast('להמראה – להחזיק את הכפתור 2 שניות');
+    stop();
+  }));
+  b.addEventListener('contextmenu', e => e.preventDefault());
+})();
 async function update(){
   if (!confirm('לעדכן את התוכנה? (הרחפן צריך אינטרנט)')) return;
   try { const r = await fetch('/api/update',{method:'POST'}); const j = await r.json(); toast((j.ok?'✓ ':'ℹ️ ')+j.msg); }
