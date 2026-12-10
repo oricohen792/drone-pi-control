@@ -3,36 +3,95 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>השלט של גל</title>
+<title>ניסוי אונליין – השלט של גל</title>
 <style>
+  * { box-sizing:border-box; }
   body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Arial,sans-serif; background:#111; color:#eee; }
-  main { max-width:520px; margin:auto; padding:14px; }
-  h1 { font-size:20px; margin:6px 0 4px; } p { color:#aaa; font-size:14px; line-height:1.5; }
-  .st { background:#1d1d1d; border-radius:12px; padding:12px; margin:12px 0; font-size:16px; line-height:1.8; }
-  button { width:100%; padding:16px; margin-bottom:10px; font-size:18px; font-weight:600; border:0; border-radius:12px; color:#fff; background:#2c3e50; }
-  .pi { background:#2e9e4f; } .man { background:#d68910; } .arm { background:#2c3e50; } .land { background:#7f3b3b; }
-  a { color:#6cb4ff; }
+  .wrap { display:flex; gap:24px; justify-content:center; align-items:flex-start; padding:16px; flex-wrap:wrap; }
+  .pilot { width:100%; max-width:400px; }
+  h1 { font-size:20px; margin:4px 0 2px; }
+  .sub { color:#9a9a9a; font-size:14px; margin:0 0 12px; line-height:1.5; }
+  .st { background:#1d1d1d; border-radius:12px; padding:10px 12px; font-size:15px; margin-bottom:14px; }
+  .st b { color:#fff; }
+  .step { display:flex; gap:10px; align-items:center; background:#1a1a1a; border:2px solid #262626; border-radius:12px;
+          padding:10px 12px; margin-bottom:8px; opacity:.45; }
+  .step .n { flex:none; width:28px; height:28px; border-radius:50%; background:#333; display:grid; place-items:center; font-weight:700; }
+  .step .t { flex:1; font-size:15px; line-height:1.4; }
+  .step .t small { display:block; color:#9a9a9a; font-size:13px; }
+  .step button { flex:none; padding:10px 14px; font-size:15px; font-weight:600; border:0; border-radius:10px; color:#fff; background:#2c3e50; cursor:pointer; }
+  .step.now { opacity:1; border-color:#3d8bfd; background:#16233a; }
+  .step.now .n { background:#3d8bfd; }
+  .step.done { opacity:.75; }
+  .step.done .n { background:#2e9e4f; }
+  .step.done button, .step:not(.now) button { visibility:hidden; }
+  .busy { color:#f5c26b; font-size:14px; min-height:20px; margin:4px 0 8px; }
+  .end { margin-top:14px; border-top:1px solid #262626; padding-top:12px; }
+  .end p { color:#9a9a9a; font-size:13px; margin:0 0 8px; }
+  .end button { width:100%; padding:12px; margin-bottom:8px; font-size:15px; font-weight:600; border:0; border-radius:10px; color:#fff; cursor:pointer; }
+  .man { background:#b9770e; } .land { background:#7f3b3b; }
+  .phone { width:390px; max-width:100%; }
+  .phone .lbl { text-align:center; color:#9a9a9a; font-size:14px; margin-bottom:6px; }
+  .phone iframe { width:100%; height:780px; border:10px solid #2a2a2a; border-radius:28px; background:#fff; display:block; }
+  @media (max-width:860px) { .phone iframe { height:720px; } }
 </style>
 </head>
 <body>
-<main>
-  <h1>🎮 השלט של גל</h1>
-  <p>הרחפן כאן הוא ArduPilot אמיתי (SITL) שמוגדר כמו הרחפן של גל: בלי GPS, אופטיקל פלאו וליידר לרצפה. הכפתורים כאן הם מה שגל עושה בידיים עם השלט. את מה שגל רואה בטלפון פתחו ב-<a href="/" target="_blank">דף ה-Pi</a> (אותו קובץ בדיוק שרץ על ה-Pi): לוחצים "התחבר", ואחרי "מתג ל-Pi" – כפתורי הכיוונים.</p>
-  <div class="st" id="st">…</div>
-  <button class="arm" onclick="act('arm_takeoff')">1. המראה מהשלט</button>
-  <button class="pi" onclick="act('switch_pi')">2. מתג למצב Pi</button>
-  <button class="man" onclick="act('switch_manual')">מתג לשלט – השליטה חוזרת לטייס</button>
-  <button class="land" onclick="act('land_disarm')">נחיתה מהשלט</button>
-</main>
+<div class="wrap">
+  <section class="pilot">
+    <h1>🎮 כאן אתה הטייס של גל</h1>
+    <p class="sub">רחפן מדומה (ArduPilot אמיתי, מוגדר כמו של גל). דף הטלפון – בדיוק מה שגל יראה. עקוב אחרי השלב המודגש.</p>
+    <div class="st" id="st">…</div>
+
+    <div class="step" id="s1"><div class="n">1</div>
+      <div class="t">בטלפון: לחץ "התחבר"<small>בדף הטלפון (בצד, או למטה במסך קטן)</small></div></div>
+    <div class="step" id="s2"><div class="n">2</div>
+      <div class="t">המראה מהשלט<small>הטייס ממריא – לוקח כ-10 שניות</small></div>
+      <button onclick="act('arm_takeoff')">המראה</button></div>
+    <div class="step" id="s3"><div class="n">3</div>
+      <div class="t">מתג בשלט למצב Pi<small>מעביר את השליטה לטלפון</small></div>
+      <button onclick="act('switch_pi')">העבר</button></div>
+    <div class="step" id="s4"><div class="n">4</div>
+      <div class="t">שלוט מהטלפון<small>קדימה/אחורה, למעלה/למטה, סיבוב – בדף הטלפון</small></div></div>
+
+    <div class="busy" id="busy"></div>
+
+    <div class="end">
+      <p>לסיום, או בכל רגע שרוצים להחזיר שליטה לטייס:</p>
+      <button class="man" onclick="act('switch_manual')">מתג לשלט – השליטה חוזרת לטייס</button>
+      <button class="land" onclick="act('land_disarm')">נחיתה מהשלט</button>
+    </div>
+  </section>
+
+  <section class="phone">
+    <div class="lbl">📱 הטלפון של גל</div>
+    <iframe id="ph" src="/" title="הטלפון של גל"></iframe>
+  </section>
+</div>
 <script>
-async function act(a){ const r = await fetch('/remote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})}); const j = await r.json(); if(!j.ok) alert(j.msg); }
+let s = {};
+async function act(a){
+  const r = await fetch('/remote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})});
+  const j = await r.json(); if(!j.ok) alert(j.msg);
+}
+function phoneConnected(){
+  // same origin: read the phone page's own status text
+  try { const d = document.getElementById('ph').contentDocument;
+        return /מחובר/.test(d.body.innerText) && !/לא מחובר/.test(d.body.innerText); } catch(e){ return false; }
+}
+function mark(id, cls){ const el = document.getElementById(id); el.classList.remove('now','done'); if(cls) el.classList.add(cls); }
+function render(){
+  const conn = phoneConnected(), air = s.armed && s.alt > 0.3, pi = s.switch === 'pi';
+  const done = [conn, air, pi && air];
+  const now = !conn ? 1 : !air ? 2 : !pi ? 3 : 4;
+  for (let i = 1; i <= 4; i++) mark('s'+i, i < now && done[i-1] ? 'done' : i === now ? 'now' : '');
+  document.getElementById('st').innerHTML =
+    `מתג: <b>${pi?'Pi':'שלט'}</b> · ${s.armed?'באוויר':'על הקרקע'} · גובה <b>${(s.alt||0).toFixed(2)} מ'</b>` +
+    (s.link===false ? '<br>⚠ אין חיבור לרחפן המדומה' : '');
+  document.getElementById('busy').textContent = s.busy ? '⏳ ' + s.busy : '';
+}
 async function poll(){
-  try { const s = await (await fetch('/remote/state')).json();
-    document.getElementById('st').innerHTML =
-      `מתג: <b>${s.switch==='pi'?'Pi':'שלט'}</b><br>מצב בבקר: <b>${s.mode||'?'}</b> · ${s.armed?'באוויר':'על הקרקע'} · גובה ${s.alt.toFixed(2)} מ'` +
-      (s.busy?`<br>⏳ ${s.busy}`:'') + (s.link?'':'<br>⚠ אין חיבור ל-ArduPilot');
-  } catch(e){}
-  setTimeout(poll, 400);
+  try { s = await (await fetch('/remote/state')).json(); } catch(e){}
+  render(); setTimeout(poll, 400);
 }
 poll();
 </script>
