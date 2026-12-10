@@ -33,13 +33,13 @@
   #log .r { display:flex; gap:8px; padding:4px 0; border-top:1px solid #2a2a2a; }
   #log .r:first-child { border-top:0; }
   #log .t { color:var(--mute); font-variant-numeric:tabular-nums; direction:ltr; flex:none; }
-  #log .ok { color:#5fd37f; } #log .no { color:#ff7b6b; } .empty { color:var(--mute); }
+  #log .ok { color:#5fd37f; } #log .no { color:var(--mute); } .empty { color:var(--mute); }
   #toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:#333; padding:11px 16px; border-radius:10px; display:none; max-width:92%; font-size:16px; z-index:3; }
 </style>
 </head>
 <body>
 <main>
-  <div id="status"><span id="dot"></span><span id="state">מנותק</span></div>
+  <div id="status"><span id="dot"></span><span id="state">לא מחובר</span></div>
   <div id="sub"></div>
   <button id="connect" onclick="toggleConnect()">התחבר</button>
 
@@ -50,7 +50,7 @@
 
   <div class="pad">
     <button class="blank"></button><button data-c="forward">▲<br>קדימה</button><button class="blank"></button>
-    <button data-c="right">ימינה ▶</button><button class="stop" data-c="stop">✋<br>עצור</button><button data-c="left">◀ שמאלה</button>
+    <button data-c="right">ימינה ▶</button><button class="stop" data-c="stop">⏸<br>ריחוף</button><button data-c="left">◀ שמאלה</button>
     <button class="blank"></button><button data-c="back">▼<br>אחורה</button><button class="blank"></button>
   </div>
   <div class="alt">
@@ -61,10 +61,10 @@
   <div id="info"><span id="alt">גובה —</span><span id="bat">סוללה —</span></div>
 
   <div id="logbox">
-    <div class="loghead">לוג בקשות <span>(נשמר ב-Pi ונשלח לשרת כשיש אינטרנט)</span></div>
+    <div class="loghead">מה נשלח <span>(נשמר ברחפן ועולה לשרת כשיש אינטרנט)</span></div>
     <div id="log"><div class="empty">עוד לא נשלחו בקשות</div></div>
   </div>
-  <button id="update" onclick="update()" style="background:none;color:var(--mute);font-weight:400;font-size:14px;text-decoration:underline">עדכן תוכנה (רק כשהרחפן כבוי ויש אינטרנט)</button>
+  <button id="update" onclick="update()" style="background:none;color:var(--mute);font-weight:400;font-size:14px;text-decoration:underline">עדכון תוכנה</button>
 </main>
 <div id="toast"></div>
 <script>
@@ -89,25 +89,25 @@ async function cmd(c){
   if (!connected) return;
   try {
     const r = await fetch('/api/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:c})});
-    const j = await r.json(); toast((j.ok?'✓ ':'✗ ')+j.msg);
-  } catch(e){ toast('✗ אין חיבור ל-Pi'); }
+    const j = await r.json(); toast((j.ok?'✓ ':'ℹ️ ')+j.msg);
+  } catch(e){ toast('הקשר עם הרחפן לא זמין כרגע'); }
 }
 document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => cmd(b.dataset.c));
 async function update(){
-  if (!confirm('לעדכן את התוכנה מהגיט? (ה-Pi צריך אינטרנט)')) return;
-  try { const r = await fetch('/api/update',{method:'POST'}); const j = await r.json(); toast((j.ok?'✓ ':'✗ ')+j.msg); }
-  catch(e){ toast('✗ אין חיבור ל-Pi'); }
+  if (!confirm('לעדכן את התוכנה? (הרחפן צריך אינטרנט)')) return;
+  try { const r = await fetch('/api/update',{method:'POST'}); const j = await r.json(); toast((j.ok?'✓ ':'ℹ️ ')+j.msg); }
+  catch(e){ toast('הקשר עם הרחפן לא זמין כרגע'); }
 }
 
 function render(){
   const linkOk = connected && Date.now()-lastOk < 1500;
   const fcOk = linkOk && st && st.checks.find(c=>c.id==='fc').ok;
-  let text = 'מנותק', cls = '', sub = '';
+  let text = 'לא מחובר', cls = '', sub = '';
   if (!connected) { sub = ''; }
-  else if (!linkOk) { sub = 'אין קשר ל-Pi – בדוק שהטלפון על ה-Wi-Fi של הרחפן'; }
-  else if (!fcOk) { sub = 'ה-Pi לא רואה את בקר הטיסה'; }
-  else if (st.can_fly) { text = 'מחובר – ה-Pi בשליטה'; cls = 'ok'; }
-  else { text = 'מחובר'; cls = 'warn'; sub = st.why_not.join(' · '); }
+  else if (!linkOk) { sub = 'מחפש את הרחפן... ודא שהטלפון מחובר ל-Wi-Fi של הרחפן'; }
+  else if (!fcOk) { sub = 'מחכה לבקר הטיסה...'; }
+  else if (st.can_fly) { text = 'מחובר – אפשר לשלוט מהטלפון'; cls = 'ok'; }
+  else { text = 'מחובר'; cls = 'warn'; sub = st.why_not[0] || ''; }
   $('state').textContent = text; $('dot').className = cls; $('sub').textContent = sub;
   const canFly = fcOk && st.can_fly;
   document.querySelectorAll('[data-c]').forEach(b => b.disabled = !canFly && b.dataset.c !== 'stop');
@@ -120,9 +120,9 @@ function render(){
   const key = R.length ? R[0].t + ':' + R.length : '';
   if (key !== render.lastKey) {
     render.lastKey = key;
-    const he = {yaw_left:'סיבוב שמאלה', yaw_right:'סיבוב ימינה', takeoff:'המראה', land:'נחיתה', forward:'קדימה', back:'אחורה', left:'שמאלה', right:'ימינה', up:'למעלה', down:'למטה', stop:'עצור'};
+    const he = {yaw_left:'סיבוב שמאלה', yaw_right:'סיבוב ימינה', takeoff:'המראה', land:'נחיתה', forward:'קדימה', back:'אחורה', left:'שמאלה', right:'ימינה', up:'למעלה', down:'למטה', stop:'ריחוף'};
     const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-    $('log').innerHTML = R.length ? R.map(r => `<div class="r"><span class="t">${r.time}</span><span class="${r.ok?'ok':'no'}">${r.ok?'✓':'✗'}</span><span><b>${he[r.cmd]||esc(r.cmd)}</b> – ${esc(r.msg)}</span></div>`).join('')
+    $('log').innerHTML = R.length ? R.map(r => `<div class="r"><span class="t">${r.time}</span><span class="${r.ok?'ok':'no'}">${r.ok?'✓':'·'}</span><span><b>${he[r.cmd]||esc(r.cmd)}</b> – ${esc(r.msg)}</span></div>`).join('')
                                   : '<div class="empty">עוד לא נשלחו בקשות</div>';
   }
   if (DEBUG && st) console.log(st);

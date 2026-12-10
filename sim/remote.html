@@ -19,17 +19,17 @@
   <h1>🎮 השלט של גל</h1>
   <p>הרחפן כאן הוא ArduPilot אמיתי (SITL) שמוגדר כמו הרחפן של גל: בלי GPS, אופטיקל פלאו וליידר לרצפה. הכפתורים כאן הם מה שגל עושה בידיים עם השלט. את מה שגל רואה בטלפון פתחו ב-<a href="/" target="_blank">דף ה-Pi</a> (אותו קובץ בדיוק שרץ על ה-Pi): לוחצים "התחבר", ואחרי "מתג ל-Pi" – כפתורי הכיוונים.</p>
   <div class="st" id="st">…</div>
-  <button class="arm" onclick="act('arm_takeoff')">1. חמש והמרא ידנית (ALT_HOLD)</button>
-  <button class="pi" onclick="act('switch_pi')">2. מתג ל-Pi (GUIDED)</button>
-  <button class="man" onclick="act('switch_manual')">מתג לידני – לקחת שליטה</button>
-  <button class="land" onclick="act('land_disarm')">הנחת ידנית וכבה מנועים</button>
+  <button class="arm" onclick="act('arm_takeoff')">1. המראה מהשלט</button>
+  <button class="pi" onclick="act('switch_pi')">2. מתג למצב Pi</button>
+  <button class="man" onclick="act('switch_manual')">מתג לשלט – השליטה חוזרת לטייס</button>
+  <button class="land" onclick="act('land_disarm')">נחיתה מהשלט</button>
 </main>
 <script>
 async function act(a){ const r = await fetch('/remote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})}); const j = await r.json(); if(!j.ok) alert(j.msg); }
 async function poll(){
   try { const s = await (await fetch('/remote/state')).json();
     document.getElementById('st').innerHTML =
-      `מתג: <b>${s.switch==='pi'?'Pi (GUIDED)':'ידני (ALT_HOLD)'}</b><br>מצב בבקר: <b>${s.mode||'?'}</b> · ${s.armed?'חמוש':'לא חמוש'} · גובה ${s.alt.toFixed(2)} מ'` +
+      `מתג: <b>${s.switch==='pi'?'Pi':'שלט'}</b><br>מצב בבקר: <b>${s.mode||'?'}</b> · ${s.armed?'באוויר':'על הקרקע'} · גובה ${s.alt.toFixed(2)} מ'` +
       (s.busy?`<br>⏳ ${s.busy}`:'') + (s.link?'':'<br>⚠ אין חיבור ל-ArduPilot');
   } catch(e){}
   setTimeout(poll, 400);

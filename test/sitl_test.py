@@ -205,7 +205,7 @@ def main():
                 break
             time.sleep(5)
             lowest = state()["alt"]
-        check("down refused below min alt (0.5 m)", refused is not None and "מינימלי" in refused["msg"]
+        check("down refused below min alt (0.5 m)", refused is not None and "הנמוך ביותר" in refused["msg"]
               and (lowest is None or lowest >= 0.45), "lowest %.2f m · %s" % (lowest or -1, refused and refused["msg"]))
         r = api("/api/cmd", {"cmd": "up"}); time.sleep(5)
 
@@ -214,7 +214,7 @@ def main():
         time.sleep(3)  # nothing polls the server now
         s = state()
         check("phone disconnect -> one hold, still GUIDED and flying",
-              s["mode"] == "GUIDED" and s["alt"] > 0.4 and any("נשלחה פקודת עצירה" in e for e in s["events"]),
+              s["mode"] == "GUIDED" and s["alt"] > 0.4 and any("מרחף במקום" in e for e in s["events"]),
               s["events"][-2] if len(s["events"]) > 1 else "")
 
         # pilot takes back control with the switch: Pi commands refused at once

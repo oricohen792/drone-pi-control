@@ -83,7 +83,7 @@ class Drone:
                 return
             except Exception as e:  # keep trying: the FC may still be booting
                 log.warning("connect failed: %s", e)
-                self.event("אין חיבור לבקר הטיסה, מנסה שוב...")
+                self.event("מחכה לבקר הטיסה...")
                 time.sleep(3)
 
     def request_streams(self):
@@ -257,13 +257,13 @@ class Drone:
         in_guided = mode == "GUIDED"
         why = []
         if not self.cfg.enable_flight:
-            why.append("שלב 0: פקודות טיסה כבויות")
+            why.append("מצב בדיקה – הכפתורים מוצגים בלבד")
         if not hb:
-            why.append("אין חיבור לבקר הטיסה")
+            why.append("מחכה לבקר הטיסה")
         elif not in_guided:
-            why.append("המתג לא על Pi (GUIDED) – מצב נוכחי %s" % mode)
+            why.append("כדי לשלוט מהטלפון, העבר את המתג בשלט למצב Pi")
         if hb and not ekf_ok:
-            why.append("אין מיקום תקין")
+            why.append("מחכה שהרחפן יזהה את המיקום (בדרך כלל אחרי ההמראה)")
         can_fly = not why
         return {
             "time": time.time(),
@@ -294,9 +294,9 @@ class Drone:
             self.phone_was_connected = False
             if self.cfg.enable_flight and self.mode() == "GUIDED" and self.armed():
                 self._hold()
-                self.event("הטלפון התנתק – נשלחה פקודת עצירה אחת (ריחוף במקום)")
+                self.event("הקשר עם הטלפון נקטע – הרחפן מרחף במקום")
             else:
-                self.event("הטלפון התנתק")
+                self.event("הקשר עם הטלפון נקטע")
 
     def _offset(self, fwd, right, down):
         # position offset from the current position, in the drone's body frame
@@ -314,17 +314,17 @@ class Drone:
         st = self.state()
         if cmd == "stop":  # always allowed while the Pi is in control
             if st["mode"] != "GUIDED":
-                return False, "המתג לא על Pi – אין מה לעצור"
+                return False, "השליטה כרגע בשלט – אין צורך לעצור"
             self._hold()
-            self.event("עצור – ריחוף במקום")
-            return True, "עוצר"
+            self.event("ריחוף במקום")
+            return True, "מרחף במקום"
         if not st["can_fly"]:
-            return False, "לא ניתן: " + "; ".join(st["why_not"])
+            return False, st["why_not"][0]
         if cmd == "takeoff":
             if not st["armed"]:
-                return False, "הרחפן לא חמוש – גל מחמש מהשלט"
+                return False, "ההמראה הראשונה נעשית מהשלט"
             if not st["landed"]:
-                return False, "הרחפן כבר באוויר"
+                return False, "הרחפן כבר באוויר 🙂"
             self.mav.mav.command_long_send(
                 self.target[0], self.target[1],
                 mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0,
@@ -339,7 +339,7 @@ class Drone:
             return True, "נוחת"
         if cmd in ("yaw_left", "yaw_right"):
             if not st["armed"] or st["landed"]:
-                return False, "הרחפן לא באוויר"
+                return False, "זמין אחרי ההמראה"
             # rotate in place, relative to the current heading; direction -1 = counter-clockwise
             self.mav.mav.command_long_send(
                 self.target[0], self.target[1],
@@ -352,22 +352,22 @@ class Drone:
                  "right": (0, 1, 0), "up": (0, 0, -1), "down": (0, 0, 1)}
         if cmd in moves:
             if not st["armed"] or st["landed"]:
-                return False, "הרחפן לא באוויר"
+                return False, "זמין אחרי ההמראה"
             f, r, d = (v * self.cfg.step for v in moves[cmd])
             alt = st["alt"]
             if alt is not None and d:
                 new_alt = alt - d
                 if new_alt > self.cfg.max_alt:
-                    return False, "מעל גובה מקסימלי (%.1f מ')" % self.cfg.max_alt
+                    return False, "זה הגובה המרבי (%.1f מ')" % self.cfg.max_alt
                 if new_alt < self.cfg.min_alt:
-                    return False, "מתחת לגובה מינימלי (%.1f מ') – לנחיתה לחץ נחיתה" % self.cfg.min_alt
+                    return False, "זה הגובה הנמוך ביותר (%.1f מ') – כדי לנחות, לחץ נחיתה" % self.cfg.min_alt
             self._offset(f, r, d)
             self.last_move = time.time()
             names = {"forward": "קדימה", "back": "אחורה", "left": "שמאלה",
                      "right": "ימינה", "up": "למעלה", "down": "למטה"}
             self.event("%s %.1f מ'" % (names[cmd], self.cfg.step))
             return True, names[cmd]
-        return False, "פקודה לא מוכרת"
+        return False, "לא זיהיתי את הפקודה"
 
 
 def send_requests(cfg):
@@ -491,7 +491,7 @@ def make_handler(drone, cfg):
                 return self._send(200, {"ok": ok, "msg": msg})
             if self.path == "/api/update":
                 if drone.armed():
-                    return self._send(200, {"ok": False, "msg": "לא מעדכנים כשהרחפן חמוש"})
+                    return self._send(200, {"ok": False, "msg": "אפשר לעדכן אחרי הנחיתה"})
                 r = subprocess.run(["git", "-C", os.path.dirname(HERE), "pull", "--ff-only"],
                                    capture_output=True, text=True, timeout=60)
                 out = (r.stdout + r.stderr).strip()[-400:]

@@ -61,7 +61,7 @@ def link_loop():
 
 def arm_takeoff():
     """What Gal does by hand: switch to manual, arm, climb to ~1.2 m, hold."""
-    R["busy"] = "מחמש וממריא ידנית..."
+    R["busy"] = "ממריא..."
     R["mode_pwm"], R["thr"] = 1100, 1000
     time.sleep(0.5)
     for _ in range(8):
@@ -70,7 +70,7 @@ def arm_takeoff():
         if R["armed"]:
             break
     if not R["armed"]:
-        R["busy"] = "החימוש נכשל – נסה שוב"
+        R["busy"] = "ההמראה לא הצליחה – נסה שוב"
         return
     end = time.time() + 15
     R["thr"] = 1750
@@ -81,7 +81,7 @@ def arm_takeoff():
 
 
 def land_disarm():
-    R["busy"] = "מנחית ידנית..."
+    R["busy"] = "נוחת..."
     R["mode_pwm"] = 1100
     R["thr"] = 1250
     end = time.time() + 25
@@ -128,7 +128,7 @@ class H(BaseHTTPRequestHandler):
                 R["thr"] = 1500  # sticks centred: hover
         elif a == "arm_takeoff":
             if R["armed"]:
-                return self._send(200, {"ok": False, "msg": "כבר חמוש"})
+                return self._send(200, {"ok": False, "msg": "הרחפן כבר באוויר"})
             threading.Thread(target=arm_takeoff, daemon=True).start()
         elif a == "land_disarm":
             threading.Thread(target=land_disarm, daemon=True).start()
