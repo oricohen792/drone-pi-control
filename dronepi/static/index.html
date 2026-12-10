@@ -55,6 +55,7 @@
   </div>
   <div class="alt">
     <button data-c="up">⤒ למעלה</button><button data-c="down">⤓ למטה</button>
+    <button data-c="yaw_right">↻ סיבוב ימינה</button><button data-c="yaw_left">↺ סיבוב שמאלה</button>
   </div>
 
   <div id="info"><span id="alt">גובה —</span><span id="bat">סוללה —</span></div>
@@ -113,7 +114,7 @@ function render(){
   const key = R.length ? R[0].t + ':' + R.length : '';
   if (key !== render.lastKey) {
     render.lastKey = key;
-    const he = {takeoff:'המראה', land:'נחיתה', forward:'קדימה', back:'אחורה', left:'שמאלה', right:'ימינה', up:'למעלה', down:'למטה', stop:'עצור'};
+    const he = {yaw_left:'סיבוב שמאלה', yaw_right:'סיבוב ימינה', takeoff:'המראה', land:'נחיתה', forward:'קדימה', back:'אחורה', left:'שמאלה', right:'ימינה', up:'למעלה', down:'למטה', stop:'עצור'};
     const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
     $('log').innerHTML = R.length ? R.map(r => `<div class="r"><span class="t">${r.time}</span><span class="${r.ok?'ok':'no'}">${r.ok?'✓':'✗'}</span><span><b>${he[r.cmd]||esc(r.cmd)}</b> – ${esc(r.msg)}</span></div>`).join('')
                                   : '<div class="empty">עוד לא נשלחו בקשות</div>';

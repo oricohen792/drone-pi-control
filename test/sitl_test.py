@@ -104,6 +104,18 @@ def main():
         threading.Thread(target=remote, daemon=True).start()
         procs.append(stop_rc)
 
+        def settle(timeout=15):
+            """wait until the drone stops moving (position changes < 2 cm in 1 s)"""
+            time.sleep(2)
+            prev, end = state()["pos"], time.time() + timeout
+            while time.time() < end:
+                time.sleep(1)
+                cur = state()["pos"]
+                if max(abs(a - b) for a, b in zip(cur, prev)) < 0.02:
+                    return cur
+                prev = cur
+            return prev
+
         def rc(mode_pwm, throttle=1000):
             # ch3 throttle, ch5 mode switch (1100 -> ALT_HOLD, 1800 -> GUIDED)
             sticks["mode"], sticks["thr"] = mode_pwm, throttle
@@ -161,8 +173,7 @@ def main():
         for cmd, idx, sign in (("right", 1, +1), ("forward", 0, +1)):
             before = state()["pos"]
             r = api("/api/cmd", {"cmd": cmd})
-            time.sleep(6)
-            after = state()["pos"]
+            after = settle()
             moved = (after[idx] - before[idx]) * sign
             # yaw 0 at home: forward = +x (north), right = +y (east)
             check("%s moves ~0.5 m" % cmd, r["ok"] and 0.3 < moved < 0.8,
@@ -173,6 +184,18 @@ def main():
         time.sleep(5)
         a1 = state()["alt"]
         check("up climbs ~0.5 m", r["ok"] and 0.3 < a1 - a0 < 0.8, "%.2f -> %.2f" % (a0, a1))
+
+        y0 = state()["att"][2]
+        r = api("/api/cmd", {"cmd": "yaw_right"})
+        time.sleep(5)
+        y1 = state()["att"][2]
+        turn = (y1 - y0 + 180) % 360 - 180
+        check("yaw_right turns ~30° clockwise", r["ok"] and 20 < turn < 40, "%.1f° -> %.1f° (%.1f°)" % (y0, y1, turn))
+        r = api("/api/cmd", {"cmd": "yaw_left"})
+        time.sleep(5)
+        y2 = state()["att"][2]
+        back = (y2 - y1 + 180) % 360 - 180
+        check("yaw_left turns ~30° back", r["ok"] and -40 < back < -20, "%.1f°" % back)
 
         refused, lowest = None, None
         for _ in range(8):  # step down until the min-altitude guard refuses

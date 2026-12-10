@@ -337,6 +337,17 @@ class Drone:
                 mavutil.mavlink.MAV_CMD_NAV_LAND, 0, 0, 0, 0, 0, 0, 0, 0)
             self.event("נחיתה")
             return True, "נוחת"
+        if cmd in ("yaw_left", "yaw_right"):
+            if not st["armed"] or st["landed"]:
+                return False, "הרחפן לא באוויר"
+            # rotate in place, relative to the current heading; direction -1 = counter-clockwise
+            self.mav.mav.command_long_send(
+                self.target[0], self.target[1],
+                mavutil.mavlink.MAV_CMD_CONDITION_YAW, 0,
+                self.cfg.yaw_step, 30, -1 if cmd == "yaw_left" else 1, 1, 0, 0, 0)
+            name = "סיבוב שמאלה" if cmd == "yaw_left" else "סיבוב ימינה"
+            self.event("%s %d°" % (name, self.cfg.yaw_step))
+            return True, name
         moves = {"forward": (1, 0, 0), "back": (-1, 0, 0), "left": (0, -1, 0),
                  "right": (0, 1, 0), "up": (0, 0, -1), "down": (0, 0, 1)}
         if cmd in moves:
@@ -502,6 +513,7 @@ def main():
     p.add_argument("--enable-flight", action="store_true",
                    help="allow flight commands (default: stage 0, read-only)")
     p.add_argument("--step", type=float, default=0.5, help="move step, m")
+    p.add_argument("--yaw-step", type=int, default=30, help="rotate step, degrees")
     p.add_argument("--takeoff-alt", type=float, default=1.0, help="takeoff altitude, m")
     p.add_argument("--max-alt", type=float, default=3.0, help="highest allowed up-step, m")
     p.add_argument("--min-alt", type=float, default=0.5, help="lowest allowed down-step, m")
