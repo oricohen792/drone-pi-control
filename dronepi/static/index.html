@@ -64,6 +64,7 @@
     <div class="loghead">לוג בקשות <span>(נשמר ב-Pi ונשלח לשרת כשיש אינטרנט)</span></div>
     <div id="log"><div class="empty">עוד לא נשלחו בקשות</div></div>
   </div>
+  <button id="update" onclick="update()" style="background:none;color:var(--mute);font-weight:400;font-size:14px;text-decoration:underline">עדכן תוכנה (רק כשהרחפן כבוי ויש אינטרנט)</button>
 </main>
 <div id="toast"></div>
 <script>
@@ -92,6 +93,11 @@ async function cmd(c){
   } catch(e){ toast('✗ אין חיבור ל-Pi'); }
 }
 document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => cmd(b.dataset.c));
+async function update(){
+  if (!confirm('לעדכן את התוכנה מהגיט? (ה-Pi צריך אינטרנט)')) return;
+  try { const r = await fetch('/api/update',{method:'POST'}); const j = await r.json(); toast((j.ok?'✓ ':'✗ ')+j.msg); }
+  catch(e){ toast('✗ אין חיבור ל-Pi'); }
+}
 
 function render(){
   const linkOk = connected && Date.now()-lastOk < 1500;
