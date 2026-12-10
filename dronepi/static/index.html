@@ -27,6 +27,13 @@
   .alt { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
   .alt button { background:#34495e; padding:16px 4px; font-size:19px; }
   #info { display:flex; justify-content:space-between; color:var(--mute); font-size:15px; }
+  #logbox { background:var(--card); border-radius:12px; padding:10px 12px; }
+  .loghead { font-size:14px; font-weight:700; margin-bottom:6px; } .loghead span { font-weight:400; color:var(--mute); font-size:12px; }
+  #log { font-size:13px; max-height:220px; overflow-y:auto; }
+  #log .r { display:flex; gap:8px; padding:4px 0; border-top:1px solid #2a2a2a; }
+  #log .r:first-child { border-top:0; }
+  #log .t { color:var(--mute); font-variant-numeric:tabular-nums; direction:ltr; flex:none; }
+  #log .ok { color:#5fd37f; } #log .no { color:#ff7b6b; } .empty { color:var(--mute); }
   #toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:#333; padding:11px 16px; border-radius:10px; display:none; max-width:92%; font-size:16px; z-index:3; }
 </style>
 </head>
@@ -51,6 +58,11 @@
   </div>
 
   <div id="info"><span id="alt">גובה —</span><span id="bat">סוללה —</span></div>
+
+  <div id="logbox">
+    <div class="loghead">לוג בקשות <span>(נשמר ב-Pi ונשלח לשרת כשיש אינטרנט)</span></div>
+    <div id="log"><div class="empty">עוד לא נשלחו בקשות</div></div>
+  </div>
 </main>
 <div id="toast"></div>
 <script>
@@ -97,6 +109,15 @@ function render(){
   $('alt').textContent = 'גובה ' + (fcOk && st.alt!=null ? st.alt.toFixed(1)+" מ'" : '—');
   const bat = fcOk && st.checks.find(c=>c.id==='battery');
   $('bat').textContent = 'סוללה ' + (bat && bat.ok ? bat.text : '—');
+  const R = st && st.requests ? st.requests.slice().reverse() : [];
+  const key = R.length ? R[0].t + ':' + R.length : '';
+  if (key !== render.lastKey) {
+    render.lastKey = key;
+    const he = {takeoff:'המראה', land:'נחיתה', forward:'קדימה', back:'אחורה', left:'שמאלה', right:'ימינה', up:'למעלה', down:'למטה', stop:'עצור'};
+    const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+    $('log').innerHTML = R.length ? R.map(r => `<div class="r"><span class="t">${r.time}</span><span class="${r.ok?'ok':'no'}">${r.ok?'✓':'✗'}</span><span><b>${he[r.cmd]||esc(r.cmd)}</b> – ${esc(r.msg)}</span></div>`).join('')
+                                  : '<div class="empty">עוד לא נשלחו בקשות</div>';
+  }
   if (DEBUG && st) console.log(st);
 }
 

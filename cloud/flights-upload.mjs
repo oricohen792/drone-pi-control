@@ -18,6 +18,7 @@ const PORT = +(process.env.PORT || 3410);
 const DIR = process.env.FLIGHTS_DIR || '/var/lib/robot-flights';
 const KEY = process.env.FLIGHT_KEY || 'drone-pi-upload';
 const MAX = 300 * 1024 * 1024;
+const REQ_DIR = process.env.REQ_DIR || '/var/lib/drone-pi-requests';
 const ID_RE = /^gal-[0-9]{8}-[0-9]{6}$/;   // only drone-pi flights; never overwrites the dataset flights
 
 function buildIndex(write = true) {
@@ -59,6 +60,28 @@ function json(res, code, obj) { res.writeHead(code, { 'Content-Type': 'applicati
 http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   if (u.pathname === '/api/flights/health') return json(res, 200, { ok: true });
+  // phone requests log: the Pi posts new lines (NDJSON) whenever it has internet; GET shows the last ones
+  if (u.pathname === '/api/flights/requests') {
+    const pi = (u.searchParams.get('pi') || 'gal').replace(/[^a-z0-9-]/g, '').slice(0, 20) || 'gal';
+    const f = path.join(REQ_DIR, pi + '.jsonl');
+    if (req.method === 'GET') {
+      const lines = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean) : [];
+      const n = Math.min(+(u.searchParams.get('n') || 200), 2000);
+      return json(res, 200, { pi, count: lines.length, requests: lines.slice(-n).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean) });
+    }
+    if (req.method !== 'POST') return json(res, 405, { ok: false });
+    if (req.headers['x-flight-key'] !== KEY) return json(res, 403, { ok: false, error: 'key' });
+    const parts = []; let n = 0;
+    req.on('data', c => { n += c.length; if (n <= 2e6) parts.push(c); });
+    req.on('end', () => {
+      if (n > 2e6) return json(res, 413, { ok: false });
+      const good = Buffer.concat(parts).toString('utf8').split('\n').filter(l => { try { JSON.parse(l); return true; } catch { return false; } });
+      fs.mkdirSync(REQ_DIR, { recursive: true });
+      if (good.length) fs.appendFileSync(f, good.join('\n') + '\n');
+      json(res, 200, { ok: true, added: good.length });
+    });
+    return;
+  }
   if (u.pathname !== '/api/flights/upload' || req.method !== 'POST') return json(res, 404, { ok: false });
   if (req.headers['x-flight-key'] !== KEY) return json(res, 403, { ok: false, error: 'key' });
   const id = u.searchParams.get('id') || '';

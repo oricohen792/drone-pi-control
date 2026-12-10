@@ -57,6 +57,7 @@ class Drone:
         self.msgs = {}        # type -> (time, msg)
         self.statustext = []  # last ArduPilot text messages
         self.events = []      # what the Pi did, for the page
+        self.requests = []    # every command the phone sent + the answer (shown under the buttons)
         self.mav = None
         self.target = (1, 1)
         self.last_phone = 0.0
@@ -163,6 +164,22 @@ class Drone:
             msg.pack(self.mav.mav)
             self.tlog.write(int(time.time() * 1e6).to_bytes(8, "big") + bytes(msg.get_msgbuf()))
 
+    def log_request(self, cmd, ok, msg):
+        """Every request from the phone: kept for the page, appended to requests.jsonl
+        (uploaded to the black-box server with the flights) and marked in the flight log."""
+        now = time.time()
+        row = {"t": round(now, 3), "time": time.strftime("%H:%M:%S", time.localtime(now)),
+               "cmd": cmd, "ok": ok, "msg": msg, "mode": self.mode(), "alt": self.rel_alt()}
+        with self.lock:
+            self.requests = (self.requests + [row])[-30:]
+        try:
+            os.makedirs(self.cfg.flights_dir, exist_ok=True)
+            with open(os.path.join(self.cfg.flights_dir, "requests.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            self.record_command("REQ %s %s" % (cmd, "OK" if ok else "REFUSED"))
+        except Exception:
+            pass
+
     def event(self, text):
         try:
             self.record_command(text)
@@ -260,6 +277,7 @@ class Drone:
             "rc": [getattr(rc, "chan%d_raw" % i) for i in range(1, 9)] if rc else None,
             "checks": [{"id": i, "name": n, "ok": ok, "text": t} for i, n, ok, t in checks],
             "statustext": list(self.statustext), "events": list(self.events),
+            "requests": list(self.requests),
             "limits": {"step": self.cfg.step, "max_alt": self.cfg.max_alt,
                        "min_alt": self.cfg.min_alt, "takeoff_alt": self.cfg.takeoff_alt},
         }
@@ -341,6 +359,38 @@ class Drone:
         return False, "פקודה לא מוכרת"
 
 
+def send_requests(cfg):
+    """Post the phone-request lines not sent yet (requests.jsonl, offset in requests.sent)."""
+    import urllib.request
+    src = os.path.join(cfg.flights_dir, "requests.jsonl")
+    mark = os.path.join(cfg.flights_dir, "requests.sent")
+    try:
+        size = os.path.getsize(src)
+    except OSError:
+        return
+    try:
+        done = int(open(mark).read().strip() or 0)
+    except (OSError, ValueError):
+        done = 0
+    if size <= done:
+        return
+    with open(src, "rb") as f:
+        f.seek(done)
+        body = f.read()
+    body = body[:body.rfind(b"\n") + 1]  # whole lines only
+    if not body:
+        return
+    url = cfg.upload_url.rsplit("/", 1)[0] + "/requests?pi=" + cfg.pi_name
+    try:
+        req = urllib.request.Request(url, data=body, method="POST",
+                                     headers={"X-Flight-Key": cfg.upload_key, "Content-Type": "application/x-ndjson"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            if json.loads(r.read()).get("ok"):
+                open(mark, "w").write(str(done + len(body)))
+    except Exception as e:
+        log.info("requests upload later: %s", e)
+
+
 def uploader(drone, cfg):
     """After a flight: convert each finished .tlog and post it to the black-box server.
 
@@ -353,7 +403,10 @@ def uploader(drone, cfg):
     import flightlog
     while True:
         time.sleep(30)
-        if not cfg.upload_url or drone.armed():
+        if not cfg.upload_url:
+            continue
+        send_requests(cfg)
+        if drone.armed() or cfg.requests_only:
             continue
         try:
             names = sorted(os.listdir(cfg.flights_dir))
@@ -421,7 +474,9 @@ def make_handler(drone, cfg):
                 data = {}
             if self.path == "/api/cmd":
                 drone.phone_poll()
-                ok, msg = drone.command(str(data.get("cmd", "")))
+                c = str(data.get("cmd", ""))[:20]
+                ok, msg = drone.command(c)
+                drone.log_request(c, ok, msg)
                 return self._send(200, {"ok": ok, "msg": msg})
             if self.path == "/api/update":
                 if drone.armed():
@@ -458,6 +513,8 @@ def main():
     p.add_argument("--upload-url", default="https://robot.16-76-185-174.sslip.io/api/flights/upload",
                    help="black-box server ('' to keep flights only on the Pi)")
     p.add_argument("--upload-key", default="drone-pi-upload")
+    p.add_argument("--pi-name", default="gal", help="name of this drone in the server's request log")
+    p.add_argument("--requests-only", action="store_true", help="upload the request log but not the flights")
     cfg = p.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s",
