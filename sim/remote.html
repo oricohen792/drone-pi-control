@@ -14,6 +14,8 @@
   .steps { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; padding:10px 16px; }
   .stp { display:flex; align-items:center; gap:8px; padding:8px 12px; border-radius:999px; background:#1a1d23; border:2px solid #262a31; font-size:14px; opacity:.5; }
   .stp .n { width:22px; height:22px; border-radius:50%; background:#333; display:grid; place-items:center; font-weight:700; font-size:13px; }
+  .stp { cursor:pointer; user-select:none; }
+  .stp:hover { opacity:.9; }
   .stp.now { opacity:1; border-color:#3d8bfd; background:#14233d; } .stp.now .n { background:#3d8bfd; }
   .stp.done { opacity:.85; } .stp.done .n { background:#2e9e4f; }
   .hint { text-align:center; font-size:15px; color:#ffd479; min-height:22px; padding:0 16px 6px; }
@@ -64,13 +66,14 @@
 </header>
 
 <div class="steps">
-  <div class="stp" id="s1"><span class="n">1</span>בטלפון: "התחבר"</div>
-  <div class="stp" id="s2"><span class="n">2</span>בשלט: המראה</div>
-  <div class="stp" id="s3"><span class="n">3</span>בשלט: מתג ל-Pi</div>
-  <div class="stp" id="s4"><span class="n">4</span>מטיסים מהטלפון</div>
-  <div class="stp" id="s5"><span class="n">5</span>בשלט: מתג חזרה + נחיתה</div>
+  <div class="stp" id="s1" onclick="doStep(1)"><span class="n">1</span>בטלפון: "התחבר"</div>
+  <div class="stp" id="s2" onclick="doStep(2)"><span class="n">2</span>בשלט: המראה</div>
+  <div class="stp" id="s3" onclick="doStep(3)"><span class="n">3</span>בשלט: מתג ל-Pi</div>
+  <div class="stp" id="s4" onclick="doStep(4)"><span class="n">4</span>מטיסים מהטלפון</div>
+  <div class="stp" id="s5" onclick="doStep(5)"><span class="n">5</span>בשלט: מתג חזרה + נחיתה</div>
 </div>
 <div class="hint" id="hint"></div>
+<div class="sub" style="text-align:center;margin:-4px 0 4px">אפשר ללחוץ על השלב עצמו בפס שלמעלה</div>
 
 <div class="grid">
   <!-- transmitter -->
@@ -156,6 +159,16 @@ function flash(){
                   !s.armed ? 'הסטיקים פעילים רק באוויר – קודם "המראה".' : 'רגע… ' + s.busy;
 }
 
+/* ---- step pills are buttons too ---- */
+function phoneBtn(re){ try { return [...document.getElementById('ph').contentDocument.querySelectorAll('button')].find(b => re.test(b.innerText.trim())); } catch(e){ return null; } }
+async function doStep(i){
+  if (i === 1) { const b = phoneBtn(/^התחבר$/); if (b) b.click(); }
+  else if (i === 2) { if (!s.armed) act('arm_takeoff'); }
+  else if (i === 3) { if (s.switch !== 'pi') act('switch_pi'); }
+  else if (i === 4) { document.getElementById('ph').scrollIntoView({behavior:'smooth', block:'start'}); }
+  else if (i === 5) { if (s.switch === 'pi') await act('switch_manual'); setTimeout(() => act('land_disarm'), 800); }
+}
+
 /* ---- phone status (same origin) ---- */
 function phoneConnected(){
   try { const t = document.getElementById('ph').contentDocument.body.innerText;
@@ -208,10 +221,10 @@ function drawAlt(){
 /* ---- state ---- */
 function render(){
   const conn = phoneConnected(), air = s.armed && s.alt > 0.3, pi = s.switch === 'pi';
-  let now = !conn ? 1 : !air ? 2 : !pi ? 3 : 4;
-  const done = {1:conn, 2:air, 3:pi&&air, 4:false};
-  for (let i=1;i<=5;i++){ const el = document.getElementById('s'+i); el.className = 'stp' + (i===now?' now':(i<now&&done[i]?' done':'')); }
-  const hints = {1:'👉 בטלפון (משמאל, או למטה במסך קטן) לחץ "התחבר"', 2:'👉 בשלט לחץ "⬆ המראה" – הטייס ממריא ידנית (כ-10 שניות)',
+  const done = {1:conn, 2:air, 3:pi&&air, 4:false, 5:false};
+  let now = [1,2,3,4].find(i => !done[i]);   // any order works: the first step not done yet is highlighted
+  for (let i=1;i<=5;i++){ const el = document.getElementById('s'+i); el.className = 'stp' + (i===now?' now':(done[i]?' done':'')); }
+  const hints = {1:'👉 בטלפון לחץ "התחבר" (או לחץ על שלב 1 למעלה)', 2:'👉 בשלט לחץ "⬆ המראה" – הטייס ממריא ידנית (כ-10 שניות)',
                  3:'👉 בשלט לחץ על המתג למעלה – הוא עובר ל-Pi והטלפון מקבל שליטה. (עד אז אפשר גם להזיז את הסטיקים)',
                  4:'👉 עכשיו מהטלפון: קדימה/ימינה/למעלה/סיבוב – וצפה ברחפן. לסיום: מתג חזרה לשלט ואז "⬇ נחיתה"'};
   const h = document.getElementById('hint'); if (!dragging) h.textContent = s.busy ? '⏳ ' + s.busy : hints[now];
