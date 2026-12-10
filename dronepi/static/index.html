@@ -15,6 +15,12 @@
   #sub { color:var(--mute); font-size:14px; min-height:20px; margin-top:-8px; }
   button { font:inherit; color:#fff; border:0; border-radius:14px; font-weight:700; touch-action:manipulation; }
   button:disabled { opacity:.28; }
+  /* pressed feedback: shrinks while the finger is on it, then glows until the drone answers */
+  button { transition:transform .08s, box-shadow .15s, filter .15s; }
+  button:active:not(:disabled) { transform:scale(.93); filter:brightness(1.4); }
+  button.sent { box-shadow:0 0 0 3px #fff inset; filter:brightness(1.3); }
+  button.ack  { box-shadow:0 0 0 3px #5fd37f inset; }
+  button.nak  { box-shadow:0 0 0 3px #f0b429 inset; }
   #connect { padding:18px; font-size:22px; background:#2471a3; }
   #connect.on { background:#444; }
   .row2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
@@ -102,14 +108,23 @@ function setStep(isLong){
   longStep = isLong;
   $('stepN').classList.toggle('sel', !isLong); $('stepL').classList.toggle('sel', isLong);
 }
+function mark(c, cls){
+  const b = c === 'takeoff' ? $('takeoff') : document.querySelector('[data-c="' + c + '"]');
+  if (!b) return;
+  b.classList.remove('sent', 'ack', 'nak'); void b.offsetWidth;
+  if (cls) b.classList.add(cls);
+  if (cls === 'ack' || cls === 'nak') { clearTimeout(b._m); b._m = setTimeout(() => b.classList.remove(cls), 700); }
+  if (navigator.vibrate && cls === 'sent') navigator.vibrate(15);
+}
 async function cmd(c){
   if (!connected) return;
+  mark(c, 'sent');
   const body = {cmd:c};
   if (longStep && FLAT.includes(c) && st && st.limits) body.step = st.limits.long_step;
   try {
     const r = await fetch('/api/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    const j = await r.json(); toast((j.ok?'✓ ':'ℹ️ ')+j.msg);
-  } catch(e){ toast('הקשר עם הרחפן לא זמין כרגע'); }
+    const j = await r.json(); toast((j.ok?'✓ ':'ℹ️ ')+j.msg); mark(c, j.ok ? 'ack' : 'nak');
+  } catch(e){ toast('הקשר עם הרחפן לא זמין כרגע'); mark(c, 'nak'); }
 }
 document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => cmd(b.dataset.c));
 // takeoff: press and hold 2 s (it may start the motors), so it never happens by a stray tap
