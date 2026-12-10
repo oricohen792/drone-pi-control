@@ -148,7 +148,7 @@ function render(){
   const canFly = fcOk && st.can_fly;
   document.querySelectorAll('[data-c]').forEach(b => b.disabled = !canFly && b.dataset.c !== 'stop');
   document.querySelector('[data-c="stop"]').disabled = !(fcOk && st.in_guided);
-  $('takeoff').disabled = !canFly; $('land').disabled = !canFly;
+  $('takeoff').disabled = !(canFly || (fcOk && st.can_takeoff)); $('land').disabled = !canFly;
   $('alt').textContent = 'גובה ' + (fcOk && st.alt!=null ? st.alt.toFixed(1)+" מ'" : '—');
   if (st && st.limits) {
     $('stepN').textContent = st.limits.step + " מ'"; $('stepL').textContent = st.limits.long_step + " מ'";

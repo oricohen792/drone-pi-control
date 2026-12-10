@@ -45,7 +45,7 @@ STREAMS = {
 }
 
 STALE_S = 2.5          # a sensor older than this counts as missing
-TAKEOFF_GUARD_S = 5    # motors started from the phone but not off the ground by then -> stop them
+TAKEOFF_GUARD_S = 8    # motors started from the phone but not off the ground by then -> stop them
 PHONE_TIMEOUT_S = 1.5  # no poll from the phone for this long = disconnected
 
 
@@ -271,10 +271,14 @@ class Drone:
         if hb and not ekf_ok:
             why.append("לרחפן עוד אין מיקום – בינתיים ההמראה מהשלט")
         can_fly = not why
+        # takeoff from the ground: the "no position yet" note does not block it – the flight
+        # controller decides when the Pi asks it to start (its refusal reason is shown)
+        no_pos = "לרחפן עוד אין מיקום – בינתיים ההמראה מהשלט"
+        can_takeoff = bool(hb) and in_guided and self.cfg.enable_flight and self.landed()             and all(w == no_pos for w in why)
         return {
             "time": time.time(),
             "mode": mode, "armed": self.armed(), "landed": self.landed(),
-            "in_guided": in_guided, "can_fly": can_fly, "why_not": why,
+            "in_guided": in_guided, "can_fly": can_fly, "can_takeoff": can_takeoff, "why_not": why,
             "flight_enabled": self.cfg.enable_flight,
             "alt": self.rel_alt(),
             "pos": [round(lp.x, 2), round(lp.y, 2), round(-lp.z, 2)] if lp else None,
@@ -361,7 +365,7 @@ class Drone:
             self._hold()
             self.event("ריחוף במקום")
             return True, "מרחף במקום"
-        if not st["can_fly"]:
+        if not st["can_fly"] and not (cmd == "takeoff" and st["can_takeoff"]):
             return False, st["why_not"][0]
         if cmd == "takeoff":
             if not st["landed"]:

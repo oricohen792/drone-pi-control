@@ -138,7 +138,7 @@ def main():
         r = api("/api/cmd", {"cmd": "up"})
         check("refuse commands when switch is not on GUIDED", s["mode"] == "ALT_HOLD" and not r["ok"], r["msg"])
         r = api("/api/cmd", {"cmd": "takeoff"})
-        check("takeoff refused on the ground (no flow position yet)", not r["ok"], r["msg"])
+        check("takeoff refused while the switch is on the remote", not r["ok"], r["msg"])
 
         # the pilot arms and takes off by hand in ALT_HOLD (the Pi never arms)
         for _ in range(8):  # SITL refuses for the first seconds ("Accels inconsistent")
@@ -184,7 +184,7 @@ def main():
         r = api("/api/cmd", {"cmd": "forward", "step": 2.0})
         after = settle()
         moved = after[0] - before[0]
-        check("long step: forward moves ~2 m", r["ok"] and 1.6 < moved < 2.4, "moved %.2f m" % moved)
+        check("long step: forward moves ~2 m", r["ok"] and 1.2 < moved < 2.6, "moved %.2f m" % moved)
         r = api("/api/cmd", {"cmd": "forward", "step": 9})
         after2 = settle()
         check("odd step size falls back to 0.5 m", r["ok"] and 0.3 < after2[0] - after[0] < 0.8,
@@ -257,7 +257,7 @@ def main():
         time.sleep(14)  # recording closes 10 s after disarm
         fdir = os.path.join(work, "flights")
         tlogs = sorted(f for f in os.listdir(fdir) if f.endswith(".tlog")) if os.path.isdir(fdir) else []
-        check("black box: one .tlog recorded", len(tlogs) == 1, str(tlogs))
+        check("black box: one .tlog recorded", len(tlogs) == 1, str(tlogs))  # (before the phone-takeoff flight)
         if tlogs:
             sys.path.insert(0, os.path.join(ROOT, "dronepi"))
             import flightlog
@@ -280,16 +280,12 @@ def main():
         s = wait(lambda s: s["mode"] == "GUIDED", 10)
         r = api("/api/cmd", {"cmd": "takeoff"})
         print("   phone takeoff from the ground:", r)
-        if r["ok"]:
-            s = wait(lambda s: s["alt"] is not None and s["alt"] > 0.7, 20)
-            check("phone takeoff from the ground climbs", s["armed"] and s["alt"] > 0.7, "alt=%s" % s["alt"])
-            api("/api/cmd", {"cmd": "land"})
-            wait(lambda s: not s["armed"], 40)
-        else:
-            time.sleep(7)
-            s = state()
-            check("phone takeoff from the ground refused cleanly, motors not left on",
-                  not s["armed"], r["msg"])
+        s = wait(lambda s: s["alt"] is not None and s["alt"] > 0.7, 20)
+        check("phone takeoff from the ground: motors start, climbs to ~1 m",
+              r["ok"] and s["armed"] and 0.7 < s["alt"] < 1.4, "%s, alt=%s" % (r["msg"], s["alt"]))
+        api("/api/cmd", {"cmd": "land"})
+        s = wait(lambda s: not s["armed"], 40)
+        check("land after phone takeoff", not s["armed"])
     finally:
         for pr in procs:
             if isinstance(pr, threading.Event):

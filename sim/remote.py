@@ -35,7 +35,8 @@ def link_loop():
             m.wait_heartbeat(timeout=30)
             m.mav.request_data_stream_send(1, 1, mavutil.mavlink.MAV_DATA_STREAM_ALL, 5, 1)
             # switch slot 2 = LOITER (stick = gentle speed, lets go = stops in place, like Gal flying indoors)
-            for name, val in ((b"FLTMODE2", 5), (b"LOIT_SPEED_MS", 1.5)):
+            for name, val in ((b"FLTMODE2", 5), (b"LOIT_SPEED_MS", 1.5),
+                              (b"SIM_SONAR_OFFSET", 0.05)):
                 m.mav.param_set_send(1, 1, name, val, mavutil.mavlink.MAV_PARAM_TYPE_REAL32)
             R["link"] = True
             while True:
