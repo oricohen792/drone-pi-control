@@ -7,6 +7,7 @@ high = GUIDED), channel 3 throttle. Serves remote.html and a tiny API:
 
   GET  /remote/state                  -> {switch, armed, alt, mode, busy}
   POST /remote {"action": ...}        arm_takeoff | switch_pi | switch_manual | land_disarm
+  POST /remote {"action": "sticks", "roll","pitch","thr","yaw": -1..1}   (mode 2; only with the switch on manual)
 """
 import json
 import os
@@ -21,8 +22,10 @@ PORT = int(os.environ.get("PORT", 3421))
 SITL = os.environ.get("SITL", "tcp:127.0.0.1:5760")
 
 R = {"mode_pwm": 1100, "thr": 1000, "arm": None, "alt": 0.0, "armed": False, "mode": None,
-     "busy": "", "link": False}
+     "busy": "", "link": False, "x": 0.0, "y": 0.0, "yaw": 0.0,
+     "roll": 1500, "pitch": 1500, "yawst": 1500, "stick_t": 0.0}
 lock = threading.Lock()
+MANUAL_AIR = 1300  # mode switch "remote" once airborne: LOITER (slot 2); on the ground 1100 = ALT_HOLD
 
 
 def link_loop():
@@ -31,6 +34,9 @@ def link_loop():
             m = mavutil.mavlink_connection(SITL, source_system=255)  # SYSID_MYGCS: RC override accepted
             m.wait_heartbeat(timeout=30)
             m.mav.request_data_stream_send(1, 1, mavutil.mavlink.MAV_DATA_STREAM_ALL, 5, 1)
+            # switch slot 2 = LOITER (stick = gentle speed, lets go = stops in place, like Gal flying indoors)
+            for name, val in ((b"FLTMODE2", 5), (b"LOIT_SPEED_MS", 1.5)):
+                m.mav.param_set_send(1, 1, name, val, mavutil.mavlink.MAV_PARAM_TYPE_REAL32)
             R["link"] = True
             while True:
                 while True:
@@ -43,7 +49,12 @@ def link_loop():
                         R["mode"] = mavutil.mode_string_v10(x)
                     elif t == "LOCAL_POSITION_NED":
                         R["alt"] = -x.z
+                        R["x"], R["y"] = x.x, x.y
                         R["alt_src"] = "local"
+                    elif t == "PARAM_VALUE":
+                        R.setdefault("params", {})[x.param_id] = x.param_value
+                    elif t == "ATTITUDE":
+                        R["yaw"] = x.yaw
                     elif t == "VFR_HUD" and R.get("alt_src") != "local":
                         R["alt"] = x.alt - 10.0  # home is at 10 m (sim/run_local.sh --home)
                 with lock:
@@ -51,7 +62,11 @@ def link_loop():
                 if arm is not None:
                     m.mav.command_long_send(1, 1, mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0,
                                             1 if arm else 0, 0 if arm else 21196, 0, 0, 0, 0, 0)
-                m.mav.rc_channels_override_send(1, 1, 1500, 1500, R["thr"], 1500, R["mode_pwm"], 0, 0, 0)
+                if time.time() - R["stick_t"] > 1.0:  # sticks let go (or page closed): spring back to centre
+                    R["roll"] = R["pitch"] = R["yawst"] = 1500
+                    if R["armed"] and not R["busy"] and R["mode_pwm"] < 1500:
+                        R["thr"] = 1500
+                m.mav.rc_channels_override_send(1, 1, R["roll"], R["pitch"], R["thr"], R["yawst"], R["mode_pwm"], 0, 0, 0)
                 time.sleep(0.1)
         except Exception as e:
             R["link"] = False
@@ -77,6 +92,7 @@ def arm_takeoff():
     while time.time() < end and R["alt"] < 1.2:
         time.sleep(0.1)
     R["thr"] = 1500
+    R["mode_pwm"] = MANUAL_AIR
     R["busy"] = ""
 
 
@@ -109,7 +125,8 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/remote/state"):
             return self._send(200, {"switch": "pi" if R["mode_pwm"] > 1500 else "manual", "armed": R["armed"],
-                                    "alt": round(R["alt"], 2), "mode": R["mode"], "busy": R["busy"], "link": R["link"]})
+                                    "alt": round(R["alt"], 2), "mode": R["mode"], "busy": R["busy"], "link": R["link"],
+                                    "x": round(R["x"], 2), "y": round(R["y"], 2), "yaw": round(R["yaw"], 3), "params": R.get("params", {})})
         if self.path in ("/remote.html", "/remote"):
             with open(os.path.join(HERE, "remote.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
@@ -117,13 +134,21 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
-        a = json.loads(self.rfile.read(n) or b"{}").get("action")
+        req = json.loads(self.rfile.read(n) or b"{}")
+        a = req.get("action")
+        if a == "sticks":
+            if R["mode_pwm"] > 1500 or R["busy"] or not R["armed"]:
+                return self._send(200, {"ok": False})
+            pwm = lambda v: int(1500 + 400 * max(-1.0, min(1.0, float(req.get(v) or 0))))
+            R["roll"], R["pitch"], R["yawst"], R["thr"] = pwm("roll"), 3000 - pwm("pitch"), pwm("yaw"), pwm("thr")
+            R["stick_t"] = time.time()
+            return self._send(200, {"ok": True})
         if R["busy"] and a not in ("switch_manual",):
             return self._send(200, {"ok": False, "msg": R["busy"]})
         if a == "switch_pi":
             R["mode_pwm"] = 1800
         elif a == "switch_manual":
-            R["mode_pwm"] = 1100
+            R["mode_pwm"] = MANUAL_AIR if R["armed"] else 1100
             if R["armed"]:
                 R["thr"] = 1500  # sticks centred: hover
         elif a == "arm_takeoff":

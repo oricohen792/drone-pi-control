@@ -3,95 +3,242 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ניסוי אונליין – השלט של גל</title>
+<title>סימולציה – שלט, רחפן וטלפון</title>
 <style>
   * { box-sizing:border-box; }
-  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Arial,sans-serif; background:#111; color:#eee; }
-  .wrap { display:flex; gap:24px; justify-content:center; align-items:flex-start; padding:16px; flex-wrap:wrap; }
-  .pilot { width:100%; max-width:400px; }
-  h1 { font-size:20px; margin:4px 0 2px; }
-  .sub { color:#9a9a9a; font-size:14px; margin:0 0 12px; line-height:1.5; }
-  .st { background:#1d1d1d; border-radius:12px; padding:10px 12px; font-size:15px; margin-bottom:14px; }
-  .st b { color:#fff; }
-  .step { display:flex; gap:10px; align-items:center; background:#1a1a1a; border:2px solid #262626; border-radius:12px;
-          padding:10px 12px; margin-bottom:8px; opacity:.45; }
-  .step .n { flex:none; width:28px; height:28px; border-radius:50%; background:#333; display:grid; place-items:center; font-weight:700; }
-  .step .t { flex:1; font-size:15px; line-height:1.4; }
-  .step .t small { display:block; color:#9a9a9a; font-size:13px; }
-  .step button { flex:none; padding:10px 14px; font-size:15px; font-weight:600; border:0; border-radius:10px; color:#fff; background:#2c3e50; cursor:pointer; }
-  .step.now { opacity:1; border-color:#3d8bfd; background:#16233a; }
-  .step.now .n { background:#3d8bfd; }
-  .step.done { opacity:.75; }
-  .step.done .n { background:#2e9e4f; }
-  .step.done button, .step:not(.now) button { visibility:hidden; }
-  .busy { color:#f5c26b; font-size:14px; min-height:20px; margin:4px 0 8px; }
-  .end { margin-top:14px; border-top:1px solid #262626; padding-top:12px; }
-  .end p { color:#9a9a9a; font-size:13px; margin:0 0 8px; }
-  .end button { width:100%; padding:12px; margin-bottom:8px; font-size:15px; font-weight:600; border:0; border-radius:10px; color:#fff; cursor:pointer; }
-  .man { background:#b9770e; } .land { background:#7f3b3b; }
-  .phone { width:390px; max-width:100%; }
-  .phone .lbl { text-align:center; color:#9a9a9a; font-size:14px; margin-bottom:6px; }
-  .phone iframe { width:100%; height:780px; border:10px solid #2a2a2a; border-radius:28px; background:#fff; display:block; }
-  @media (max-width:860px) { .phone iframe { height:720px; } }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Arial,sans-serif; background:#0f1115; color:#e8e8e8; }
+  header { padding:12px 16px 4px; text-align:center; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:#9aa0a6; font-size:14px; margin:0; }
+  /* steps strip */
+  .steps { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; padding:10px 16px; }
+  .stp { display:flex; align-items:center; gap:8px; padding:8px 12px; border-radius:999px; background:#1a1d23; border:2px solid #262a31; font-size:14px; opacity:.5; }
+  .stp .n { width:22px; height:22px; border-radius:50%; background:#333; display:grid; place-items:center; font-weight:700; font-size:13px; }
+  .stp.now { opacity:1; border-color:#3d8bfd; background:#14233d; } .stp.now .n { background:#3d8bfd; }
+  .stp.done { opacity:.85; } .stp.done .n { background:#2e9e4f; }
+  .hint { text-align:center; font-size:15px; color:#ffd479; min-height:22px; padding:0 16px 6px; }
+  .grid { display:flex; gap:18px; justify-content:center; align-items:flex-start; flex-wrap:wrap; padding:6px 16px 24px; }
+  .col { display:flex; flex-direction:column; align-items:center; flex:none; max-width:100%; }
+  .lbl { color:#9aa0a6; font-size:14px; margin-bottom:6px; text-align:center; }
+  /* transmitter */
+  .tx { width:360px; max-width:100%; background:linear-gradient(#2b2f36,#1d2026); border-radius:40px 40px 70px 70px; padding:16px 18px 22px;
+        box-shadow:0 10px 30px #0008, inset 0 2px 0 #ffffff14; position:relative; }
+  .tx .antenna { position:absolute; top:-34px; left:50%; width:8px; height:40px; margin-left:-4px; background:#2b2f36; border-radius:4px; }
+  .tx .top { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
+  .sw { display:flex; flex-direction:column; align-items:center; gap:4px; cursor:pointer; user-select:none; }
+  .sw .track { width:30px; height:56px; border-radius:15px; background:#0d0f12; position:relative; border:2px solid #3a3f47; }
+  .sw .knob { position:absolute; left:3px; width:20px; height:20px; border-radius:50%; background:#d0d4da; transition:top .2s; top:30px; box-shadow:0 2px 4px #000a; }
+  .sw.pi .knob { top:3px; background:#4cd07d; }
+  .sw .t { font-size:12px; color:#c9cdd2; text-align:center; line-height:1.3; }
+  .sw .t b { color:#4cd07d; }
+  .screen { flex:1; margin:0 12px; background:#9fb58a; color:#1d2a12; border-radius:8px; padding:6px 8px; font:600 13px/1.5 ui-monospace,Consolas,monospace; direction:ltr; text-align:left; min-height:56px; box-shadow:inset 0 2px 6px #0006; }
+  .sticks { display:flex; justify-content:space-between; gap:12px; direction:ltr; }
+  .sticks .gcap { direction:rtl; }
+  .gimbal { width:140px; height:140px; border-radius:50%; background:radial-gradient(#22262c,#121418); border:3px solid #3a3f47; position:relative; touch-action:none; }
+  .gimbal::before, .gimbal::after { content:""; position:absolute; background:#ffffff14; }
+  .gimbal::before { left:50%; top:10px; bottom:10px; width:2px; margin-left:-1px; }
+  .gimbal::after { top:50%; left:10px; right:10px; height:2px; margin-top:-1px; }
+  .stick { position:absolute; width:46px; height:46px; border-radius:50%; background:radial-gradient(circle at 35% 30%,#8d939b,#3d424a); left:47px; top:47px; box-shadow:0 4px 8px #000b; cursor:grab; z-index:1; }
+  .gcap { text-align:center; font-size:12px; color:#9aa0a6; margin-top:6px; }
+  .tx.locked .gimbal { opacity:.35; } .tx.locked .stick { cursor:not-allowed; }
+  .txbtns { display:flex; gap:10px; margin-top:16px; }
+  .txbtns button { flex:1; padding:12px 6px; font-size:15px; font-weight:700; border:0; border-radius:12px; color:#fff; cursor:pointer; }
+  .b-take { background:#2c6e49; } .b-land { background:#8b3a3a; }
+  .txbtns button:disabled { opacity:.35; cursor:not-allowed; }
+  .who { margin-top:12px; text-align:center; font-size:14px; padding:8px; border-radius:10px; background:#0d0f12; }
+  /* drone view */
+  .view { width:380px; max-width:100%; background:#151820; border-radius:16px; padding:12px; }
+  .view canvas { width:100%; display:block; border-radius:10px; background:#10131a; }
+  .row { display:flex; gap:10px; margin-top:10px; }
+  .view canvas.altbox { width:70px; flex:none; }
+  .info { flex:1; font-size:14px; line-height:1.8; background:#10131a; border-radius:10px; padding:8px 10px; }
+  .info b { color:#fff; }
+  /* phone */
+  .phone iframe { width:370px; max-width:100%; height:760px; border:12px solid #23262c; border-radius:36px; background:#fff; display:block; box-shadow:0 10px 30px #0008; }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <section class="pilot">
-    <h1>🎮 כאן אתה הטייס של גל</h1>
-    <p class="sub">רחפן מדומה (ArduPilot אמיתי, מוגדר כמו של גל). דף הטלפון – בדיוק מה שגל יראה. עקוב אחרי השלב המודגש.</p>
-    <div class="st" id="st">…</div>
+<header>
+  <h1>🎮 סימולציה: השלט של גל ← הרחפן ← הטלפון</h1>
+  <p class="sub">רחפן מדומה (ArduPilot אמיתי, מוגדר כמו של גל). אתה גם הטייס עם השלט וגם גל עם הטלפון.</p>
+</header>
 
-    <div class="step" id="s1"><div class="n">1</div>
-      <div class="t">בטלפון: לחץ "התחבר"<small>בדף הטלפון (בצד, או למטה במסך קטן)</small></div></div>
-    <div class="step" id="s2"><div class="n">2</div>
-      <div class="t">המראה מהשלט<small>הטייס ממריא – לוקח כ-10 שניות</small></div>
-      <button onclick="act('arm_takeoff')">המראה</button></div>
-    <div class="step" id="s3"><div class="n">3</div>
-      <div class="t">מתג בשלט למצב Pi<small>מעביר את השליטה לטלפון</small></div>
-      <button onclick="act('switch_pi')">העבר</button></div>
-    <div class="step" id="s4"><div class="n">4</div>
-      <div class="t">שלוט מהטלפון<small>קדימה/אחורה, למעלה/למטה, סיבוב – בדף הטלפון</small></div></div>
-
-    <div class="busy" id="busy"></div>
-
-    <div class="end">
-      <p>לסיום, או בכל רגע שרוצים להחזיר שליטה לטייס:</p>
-      <button class="man" onclick="act('switch_manual')">מתג לשלט – השליטה חוזרת לטייס</button>
-      <button class="land" onclick="act('land_disarm')">נחיתה מהשלט</button>
-    </div>
-  </section>
-
-  <section class="phone">
-    <div class="lbl">📱 הטלפון של גל</div>
-    <iframe id="ph" src="/" title="הטלפון של גל"></iframe>
-  </section>
+<div class="steps">
+  <div class="stp" id="s1"><span class="n">1</span>בטלפון: "התחבר"</div>
+  <div class="stp" id="s2"><span class="n">2</span>בשלט: המראה</div>
+  <div class="stp" id="s3"><span class="n">3</span>בשלט: מתג ל-Pi</div>
+  <div class="stp" id="s4"><span class="n">4</span>מטיסים מהטלפון</div>
+  <div class="stp" id="s5"><span class="n">5</span>בשלט: מתג חזרה + נחיתה</div>
 </div>
+<div class="hint" id="hint"></div>
+
+<div class="grid">
+  <!-- transmitter -->
+  <div class="col">
+    <div class="lbl">🕹 השלט של גל (הטייס)</div>
+    <div class="tx" id="tx">
+      <div class="antenna"></div>
+      <div class="top">
+        <div class="sw" id="sw" title="מתג מצב">
+          <div class="track"><div class="knob"></div></div>
+          <div class="t" id="swt">מתג<br>שלט</div>
+        </div>
+        <div class="screen" id="screen">…</div>
+        <div class="sw" style="visibility:hidden"><div class="track"></div></div>
+      </div>
+      <div class="sticks">
+        <div><div class="gimbal" id="gL"><div class="stick" id="kL"></div></div><div class="gcap">גובה ↕ · סיבוב ↔</div></div>
+        <div><div class="gimbal" id="gR"><div class="stick" id="kR"></div></div><div class="gcap">קדימה/אחורה ↕ · צדדים ↔</div></div>
+      </div>
+      <div class="txbtns">
+        <button class="b-take" id="bTake" onclick="act('arm_takeoff')">⬆ המראה</button>
+        <button class="b-land" id="bLand" onclick="act('land_disarm')">⬇ נחיתה</button>
+      </div>
+      <div class="who" id="who">…</div>
+    </div>
+  </div>
+
+  <!-- drone -->
+  <div class="col">
+    <div class="lbl">🚁 הרחפן (מבט מלמעלה)</div>
+    <div class="view">
+      <canvas id="top" width="712" height="560"></canvas>
+      <div class="row">
+        <canvas id="alt" class="altbox" width="140" height="300"></canvas>
+        <div class="info" id="info">…</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- phone -->
+  <div class="col phone">
+    <div class="lbl">📱 הטלפון של גל (הדף האמיתי מה-Pi)</div>
+    <iframe id="ph" src="/" title="הטלפון של גל"></iframe>
+  </div>
+</div>
+
 <script>
-let s = {};
-async function act(a){
-  const r = await fetch('/remote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})});
-  const j = await r.json(); if(!j.ok) alert(j.msg);
+let s = {}, trail = [], home = null;
+async function act(a, extra){
+  try {
+    const r = await fetch('/remote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({action:a},extra||{}))});
+    const j = await r.json(); if(!j.ok && a!=='sticks') alert(j.msg);
+  } catch(e){}
 }
+document.getElementById('sw').onclick = () => act(s.switch==='pi' ? 'switch_manual' : 'switch_pi');
+
+/* ---- sticks (mode 2): left = throttle/yaw, right = pitch/roll; spring back to centre ---- */
+const st = {L:{x:0,y:0}, R:{x:0,y:0}}; let dragging = 0, lastSend = 0;
+function setupStick(side){
+  const g = document.getElementById('g'+side), k = document.getElementById('k'+side);
+  const R = 47;
+  function place(){ k.style.left = (47 + st[side].x*R) + 'px'; k.style.top = (47 - st[side].y*R) + 'px'; }
+  function move(e){
+    const b = g.getBoundingClientRect(), cx = b.left + b.width/2, cy = b.top + b.height/2;
+    let x = (e.clientX - cx)/R/ (b.width/140), y = -(e.clientY - cy)/R/(b.width/140);
+    const m = Math.hypot(x,y); if (m > 1){ x/=m; y/=m; }
+    st[side] = {x, y}; place(); sendSticks();
+  }
+  g.addEventListener('pointerdown', e => { if (locked()) { flash(); return; } dragging++; g.setPointerCapture(e.pointerId); move(e);
+    const up = () => { dragging--; st[side] = {x:0,y:0}; place(); sendSticks(true); g.removeEventListener('pointermove', move); g.removeEventListener('pointerup', up); g.removeEventListener('pointercancel', up); };
+    g.addEventListener('pointermove', move); g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up); });
+}
+function sendSticks(force){
+  const now = Date.now(); if (!force && now - lastSend < 150) return; lastSend = now;
+  act('sticks', {thr: st.L.y, yaw: st.L.x, pitch: st.R.y, roll: st.R.x});
+}
+setInterval(() => { if (dragging) sendSticks(true); }, 300);  // keep alive while held
+setupStick('L'); setupStick('R');
+function locked(){ return s.switch === 'pi' || !s.armed || !!s.busy; }
+function flash(){
+  const h = document.getElementById('hint');
+  h.textContent = s.switch==='pi' ? 'המתג במצב Pi – הסטיקים לא פעילים, הטלפון שולט. כדי לקחת שליטה: לחץ על המתג.' :
+                  !s.armed ? 'הסטיקים פעילים רק באוויר – קודם "המראה".' : 'רגע… ' + s.busy;
+}
+
+/* ---- phone status (same origin) ---- */
 function phoneConnected(){
-  // same origin: read the phone page's own status text
-  try { const d = document.getElementById('ph').contentDocument;
-        return /מחובר/.test(d.body.innerText) && !/לא מחובר/.test(d.body.innerText); } catch(e){ return false; }
+  try { const t = document.getElementById('ph').contentDocument.body.innerText;
+        return /מחובר/.test(t) && !/לא מחובר/.test(t); } catch(e){ return false; }
 }
-function mark(id, cls){ const el = document.getElementById(id); el.classList.remove('now','done'); if(cls) el.classList.add(cls); }
+
+/* ---- drawing ---- */
+const ctxTop = document.getElementById('top').getContext('2d'), ctxAlt = document.getElementById('alt').getContext('2d');
+function drawTop(){
+  const c = ctxTop, W = 712, H = 560, sc = 40; // px per metre
+  c.clearRect(0,0,W,H);
+  if (!home) home = {x:s.x||0, y:s.y||0};
+  const cx = W/2, cy = H/2;
+  const px = e => cx + (e - (home.y)) * sc, py = n => cy - (n - (home.x)) * sc;  // east → right, north → up
+  c.strokeStyle = '#1f2430'; c.lineWidth = 1;
+  for (let i = -10; i <= 10; i++){ c.beginPath(); c.moveTo(cx+i*sc,0); c.lineTo(cx+i*sc,H); c.stroke(); c.beginPath(); c.moveTo(0,cy+i*sc); c.lineTo(W,cy+i*sc); c.stroke(); }
+  c.fillStyle = '#5b6372'; c.font = '20px system-ui'; c.textAlign='left'; c.fillText('משבצת = 1 מ\'', 10, H-12);
+  // takeoff spot
+  c.strokeStyle = '#3a4252'; c.lineWidth = 3; c.beginPath(); c.arc(cx, cy, 22, 0, 7); c.stroke();
+  c.fillStyle='#3a4252'; c.textAlign='center'; c.font='bold 22px system-ui'; c.fillText('H', cx, cy+8);
+  // trail
+  c.strokeStyle = '#3d8bfd66'; c.lineWidth = 3; c.beginPath();
+  trail.forEach((p,i) => i ? c.lineTo(px(p.y),py(p.x)) : c.moveTo(px(p.y),py(p.x))); c.stroke();
+  // drone
+  const X = px(s.y||0), Y = py(s.x||0), yaw = s.yaw||0, r = 10 + Math.max(0, Math.min(3, s.alt||0))*6; // bigger when higher
+  c.save(); c.translate(X, Y); c.rotate(yaw);
+  c.globalAlpha = s.armed ? 1 : .6;
+  c.strokeStyle = '#c9cdd2'; c.lineWidth = 5;
+  for (const a of [45,135,225,315]){ const rad = a*Math.PI/180; c.beginPath(); c.moveTo(0,0); c.lineTo(Math.sin(rad)*r*1.6, -Math.cos(rad)*r*1.6); c.stroke();
+    c.beginPath(); c.fillStyle = s.armed ? '#ffd47955' : '#55555555'; c.arc(Math.sin(rad)*r*1.6, -Math.cos(rad)*r*1.6, r*0.8, 0, 7); c.fill(); }
+  c.fillStyle = s.switch==='pi' ? '#4cd07d' : '#ffb340'; c.beginPath(); c.arc(0,0,r*0.7,0,7); c.fill();
+  c.fillStyle = '#fff'; c.beginPath(); c.moveTo(0,-r*1.5); c.lineTo(-r*0.5,-r*0.6); c.lineTo(r*0.5,-r*0.6); c.fill(); // nose
+  c.restore();
+}
+function drawAlt(){
+  const c = ctxAlt, W = 140, H = 300, base = H-30, top3 = 20, sc = (base-top3)/3;
+  c.clearRect(0,0,W,H);
+  c.fillStyle = '#10131a'; c.fillRect(0,0,W,H);
+  c.fillStyle = '#3b2f22'; c.fillRect(0,base,W,H-base);
+  c.strokeStyle = '#2a3140'; c.fillStyle='#5b6372'; c.font='18px system-ui'; c.textAlign='left';
+  for (let m=0; m<=3; m++){ const y = base - m*sc; c.beginPath(); c.moveTo(0,y); c.lineTo(W,y); c.stroke(); c.fillText(m+'מ', 4, y-4); }
+  // limits 0.5 – 3 m
+  c.fillStyle = '#3d8bfd22'; c.fillRect(44, base-3*sc, W-50, 2.5*sc);
+  const a = Math.max(0, Math.min(3.2, s.alt||0)), y = base - a*sc;
+  c.fillStyle = s.switch==='pi' ? '#4cd07d' : '#ffb340';
+  c.fillRect(70, y-6, 50, 12);
+  c.fillStyle='#fff'; c.font='bold 20px system-ui'; c.textAlign='center'; c.fillText(a.toFixed(1), 95, y-12);
+}
+
+/* ---- state ---- */
 function render(){
   const conn = phoneConnected(), air = s.armed && s.alt > 0.3, pi = s.switch === 'pi';
-  const done = [conn, air, pi && air];
-  const now = !conn ? 1 : !air ? 2 : !pi ? 3 : 4;
-  for (let i = 1; i <= 4; i++) mark('s'+i, i < now && done[i-1] ? 'done' : i === now ? 'now' : '');
-  document.getElementById('st').innerHTML =
-    `מתג: <b>${pi?'Pi':'שלט'}</b> · ${s.armed?'באוויר':'על הקרקע'} · גובה <b>${(s.alt||0).toFixed(2)} מ'</b>` +
-    (s.link===false ? '<br>⚠ אין חיבור לרחפן המדומה' : '');
-  document.getElementById('busy').textContent = s.busy ? '⏳ ' + s.busy : '';
+  let now = !conn ? 1 : !air ? 2 : !pi ? 3 : 4;
+  const done = {1:conn, 2:air, 3:pi&&air, 4:false};
+  for (let i=1;i<=5;i++){ const el = document.getElementById('s'+i); el.className = 'stp' + (i===now?' now':(i<now&&done[i]?' done':'')); }
+  const hints = {1:'👉 בטלפון (משמאל, או למטה במסך קטן) לחץ "התחבר"', 2:'👉 בשלט לחץ "⬆ המראה" – הטייס ממריא ידנית (כ-10 שניות)',
+                 3:'👉 בשלט לחץ על המתג למעלה – הוא עובר ל-Pi והטלפון מקבל שליטה. (עד אז אפשר גם להזיז את הסטיקים)',
+                 4:'👉 עכשיו מהטלפון: קדימה/ימינה/למעלה/סיבוב – וצפה ברחפן. לסיום: מתג חזרה לשלט ואז "⬇ נחיתה"'};
+  const h = document.getElementById('hint'); if (!dragging) h.textContent = s.busy ? '⏳ ' + s.busy : hints[now];
+  // transmitter
+  const sw = document.getElementById('sw'); sw.classList.toggle('pi', pi);
+  document.getElementById('swt').innerHTML = pi ? 'מתג<br><b>Pi</b>' : 'מתג<br>שלט';
+  document.getElementById('tx').classList.toggle('locked', locked());
+  document.getElementById('screen').innerHTML =
+    `MODE ${s.mode||'?'}<br>${s.armed?'FLYING':'ON GROUND'}  ALT ${(s.alt||0).toFixed(1)}m` + (s.link===false?'<br>NO LINK':'');
+  document.getElementById('bTake').disabled = !!s.armed || !!s.busy;
+  document.getElementById('bLand').disabled = !s.armed || !!s.busy;
+  document.getElementById('who').innerHTML = !s.armed ? 'הרחפן על הקרקע' :
+    pi ? '🟢 <b>הטלפון שולט</b> (דרך ה-Pi). הסטיקים נעולים – המתג הוא הבלם.' : '🟠 <b>הטייס שולט</b> עם הסטיקים. הטלפון רק מציג.';
+  document.getElementById('info').innerHTML =
+    `שולט: <b>${!s.armed?'—':pi?'הטלפון':'השלט'}</b><br>גובה: <b>${(s.alt||0).toFixed(2)} מ'</b><br>` +
+    `מקום: <b>${((s.x||0)-(home?home.x:0)).toFixed(1)}</b> צפון, <b>${((s.y||0)-(home?home.y:0)).toFixed(1)}</b> מזרח<br>` +
+    `כיוון: <b>${Math.round(((s.yaw||0)*180/Math.PI+360)%360)}°</b><br><span style="color:#9aa0a6;font-size:12px">פס כחול = טווח הגובה 0.5–3 מ'</span>`;
+  drawTop(); drawAlt();
 }
 async function poll(){
-  try { s = await (await fetch('/remote/state')).json(); } catch(e){}
-  render(); setTimeout(poll, 400);
+  try {
+    s = await (await fetch('/remote/state')).json();
+    if (!s.armed && s.alt < 0.2) { home = {x:s.x, y:s.y}; trail = []; }
+    else { const l = trail[trail.length-1]; if (!l || Math.hypot(l.x-s.x,l.y-s.y) > 0.05) trail.push({x:s.x,y:s.y}); if (trail.length>600) trail.shift(); }
+  } catch(e){}
+  try { render(); } catch(e){ console.error(e); }
+  setTimeout(poll, 250);
 }
 poll();
 </script>
