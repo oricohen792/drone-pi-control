@@ -443,6 +443,7 @@ def main():
                    help="MAVLink link: /dev/ttyAMA0 on the Pi, tcp:127.0.0.1:5762 for SITL")
     p.add_argument("--baud", type=int, default=921600)
     p.add_argument("--port", type=int, default=80)
+    p.add_argument("--bind", default="0.0.0.0", help="address to listen on (127.0.0.1 behind a proxy)")
     p.add_argument("--enable-flight", action="store_true",
                    help="allow flight commands (default: stage 0, read-only)")
     p.add_argument("--step", type=float, default=0.5, help="move step, m")
@@ -476,7 +477,7 @@ def main():
 
     threading.Thread(target=link, daemon=True).start()
     threading.Thread(target=uploader, args=(drone, cfg), daemon=True).start()
-    srv = ThreadingHTTPServer(("0.0.0.0", cfg.port), make_handler(drone, cfg))
+    srv = ThreadingHTTPServer((cfg.bind, cfg.port), make_handler(drone, cfg))
     log.info("http on :%d", cfg.port)
     srv.serve_forever()
 

@@ -5,7 +5,9 @@ After=network.target
 [Service]
 User=ec2-user
 WorkingDirectory=/var/lib/drone-pi-sim
-ExecStart=/opt/drone-pi-sim/ap/lib/ld-linux-x86-64.so.2 --library-path /opt/drone-pi-sim/ap/lib /opt/drone-pi-sim/ap/arducopter --model + --wipe --defaults /opt/drone-pi-sim/ap/copter.parm,/opt/drone-pi-sim/drone-pi-control/test/sitl.parm --home 32.0,34.8,10,0
+# SITL exits when kill(parent, 0) fails; with systemd (pid 1) as the parent that is EPERM for ec2-user,
+# so a shell stays in between as the parent (the trailing "; true" stops bash from exec-ing).
+ExecStart=/bin/bash -c '/opt/drone-pi-sim/ap/lib/ld-linux-x86-64.so.2 --library-path /opt/drone-pi-sim/ap/lib /opt/drone-pi-sim/ap/arducopter --model + --wipe --defaults /opt/drone-pi-sim/ap/copter.parm,/opt/drone-pi-sim/drone-pi-control/test/sitl.parm --home 32.0,34.8,10,0; true'
 Restart=always
 RestartSec=3
 MemoryMax=150M

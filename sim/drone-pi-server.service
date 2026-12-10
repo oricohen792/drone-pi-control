@@ -4,7 +4,7 @@ After=drone-pi-sitl.service
 
 [Service]
 User=ec2-user
-ExecStart=/opt/drone-pi-sim/venv/bin/python /opt/drone-pi-sim/drone-pi-control/dronepi/server.py --device tcp:127.0.0.1:5762 --port 3420 --enable-flight --upload-url "" --restart-cmd "" --log /var/lib/drone-pi-sim/server.log --flights-dir /var/lib/drone-pi-sim/flights
+ExecStart=/opt/drone-pi-sim/venv/bin/python /opt/drone-pi-sim/drone-pi-control/dronepi/server.py --device tcp:127.0.0.1:5762 --port 3420 --bind 127.0.0.1 --enable-flight --upload-url "" --restart-cmd "" --log /var/lib/drone-pi-sim/server.log --flights-dir /var/lib/drone-pi-sim/flights
 Restart=always
 RestartSec=3
 MemoryMax=120M
