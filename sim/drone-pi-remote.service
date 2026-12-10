@@ -1,0 +1,14 @@
+[Unit]
+Description=drone-pi online copy: stand-in for Gal's remote (RC override to SITL)
+After=drone-pi-sitl.service
+
+[Service]
+User=ec2-user
+Environment=PORT=3421
+ExecStart=/opt/drone-pi-sim/venv/bin/python /opt/drone-pi-sim/drone-pi-control/sim/remote.py
+Restart=always
+RestartSec=3
+MemoryMax=80M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+pi.16-76-185-174.sslip.io {
+	encode gzip
+	header Cache-Control "no-store"
+	# stand-in for Gal's remote (sim/remote.py)
+	handle /remote* {
+		reverse_proxy 127.0.0.1:3421
+	}
+	# the real drone-pi server.py + phone page, against ArduPilot SITL
+	handle {
+		reverse_proxy 127.0.0.1:3420
+	}
+}

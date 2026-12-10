@@ -1,0 +1,14 @@
+[Unit]
+Description=drone-pi online copy: ArduPilot SITL set up like Gal's drone (no GPS, optical flow, rangefinder)
+After=network.target
+
+[Service]
+User=ec2-user
+WorkingDirectory=/var/lib/drone-pi-sim
+ExecStart=/opt/drone-pi-sim/ap/lib/ld-linux-x86-64.so.2 --library-path /opt/drone-pi-sim/ap/lib /opt/drone-pi-sim/ap/arducopter --model + --wipe --defaults /opt/drone-pi-sim/ap/copter.parm,/opt/drone-pi-sim/drone-pi-control/test/sitl.parm --home 32.0,34.8,10,0
+Restart=always
+RestartSec=3
+MemoryMax=150M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>השלט של גל</title>
+<style>
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Arial,sans-serif; background:#111; color:#eee; }
+  main { max-width:520px; margin:auto; padding:14px; }
+  h1 { font-size:20px; margin:6px 0 4px; } p { color:#aaa; font-size:14px; line-height:1.5; }
+  .st { background:#1d1d1d; border-radius:12px; padding:12px; margin:12px 0; font-size:16px; line-height:1.8; }
+  button { width:100%; padding:16px; margin-bottom:10px; font-size:18px; font-weight:600; border:0; border-radius:12px; color:#fff; background:#2c3e50; }
+  .pi { background:#2e9e4f; } .man { background:#d68910; } .arm { background:#2c3e50; } .land { background:#7f3b3b; }
+  a { color:#6cb4ff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🎮 השלט של גל</h1>
+  <p>הרחפן כאן הוא ArduPilot אמיתי (SITL) שמוגדר כמו הרחפן של גל: בלי GPS, אופטיקל פלאו וליידר לרצפה. הכפתורים כאן הם מה שגל עושה בידיים עם השלט. את מה שגל רואה בטלפון פתחו ב-<a href="/" target="_blank">דף ה-Pi</a> (אותו קובץ בדיוק שרץ על ה-Pi).</p>
+  <div class="st" id="st">…</div>
+  <button class="arm" onclick="act('arm_takeoff')">1. חמש והמרא ידנית (ALT_HOLD)</button>
+  <button class="pi" onclick="act('switch_pi')">2. מתג ל-Pi (GUIDED)</button>
+  <button class="man" onclick="act('switch_manual')">מתג לידני – לקחת שליטה</button>
+  <button class="land" onclick="act('land_disarm')">הנחת ידנית וכבה מנועים</button>
+</main>
+<script>
+async function act(a){ const r = await fetch('/remote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})}); const j = await r.json(); if(!j.ok) alert(j.msg); }
+async function poll(){
+  try { const s = await (await fetch('/remote/state')).json();
+    document.getElementById('st').innerHTML =
+      `מתג: <b>${s.switch==='pi'?'Pi (GUIDED)':'ידני (ALT_HOLD)'}</b><br>מצב בבקר: <b>${s.mode||'?'}</b> · ${s.armed?'חמוש':'לא חמוש'} · גובה ${s.alt.toFixed(2)} מ'` +
+      (s.busy?`<br>⏳ ${s.busy}`:'') + (s.link?'':'<br>⚠ אין חיבור ל-ArduPilot');
+  } catch(e){}
+  setTimeout(poll, 400);
+}
+poll();
+</script>
+</body>
+</html>
