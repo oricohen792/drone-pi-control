@@ -26,6 +26,10 @@
   .pad .blank { visibility:hidden; }
   .alt { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
   .alt button { background:#34495e; padding:16px 4px; font-size:19px; }
+  .stepsel { display:flex; align-items:center; gap:8px; color:var(--mute); font-size:15px; }
+  .stepsel button { flex:1; background:#262626; color:var(--mute); padding:10px 4px; font-size:16px; border:2px solid #333; }
+  .stepsel button.sel { background:#1f3a57; color:#fff; border-color:#3d8bfd; }
+  #home { background:#5b4a8a; padding:16px 6px; font-size:19px; }
   #info { display:flex; justify-content:space-between; color:var(--mute); font-size:15px; }
   #logbox { background:var(--card); border-radius:12px; padding:10px 12px; }
   .loghead { font-size:14px; font-weight:700; margin-bottom:6px; } .loghead span { font-weight:400; color:var(--mute); font-size:12px; }
@@ -53,10 +57,16 @@
     <button data-c="right">ימינה ▶</button><button class="stop" data-c="stop">⏸<br>ריחוף</button><button data-c="left">◀ שמאלה</button>
     <button class="blank"></button><button data-c="back">▼<br>אחורה</button><button class="blank"></button>
   </div>
+  <div class="stepsel">צעד:
+    <button id="stepN" class="sel" onclick="setStep(false)">0.5 מ'</button>
+    <button id="stepL" onclick="setStep(true)">2 מ'</button>
+  </div>
   <div class="alt">
     <button data-c="up">⤒ למעלה</button><button data-c="down">⤓ למטה</button>
     <button data-c="yaw_right">↻ סיבוב ימינה</button><button data-c="yaw_left">↺ סיבוב שמאלה</button>
   </div>
+
+  <button id="home" data-c="home">⌂ חזור לנקודת ההמראה</button>
 
   <div id="info"><span id="alt">גובה —</span><span id="bat">סוללה —</span></div>
 
@@ -72,7 +82,8 @@
 // Everything else (sensors, ArduPilot messages, the full flight log) stays on the Pi and goes to the
 // black-box server after the flight. Add ?debug to the address to see the raw state here.
 const $ = id => document.getElementById(id);
-let connected = false, lastOk = 0, st = null, polling = false;
+let connected = false, lastOk = 0, st = null, polling = false, longStep = false;
+const FLAT = ['forward', 'back', 'left', 'right'];  // the step size applies to these
 const DEBUG = location.search.includes('debug');
 
 function toast(m){ const t=$('toast'); t.textContent=m; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',2500); }
@@ -85,10 +96,16 @@ function toggleConnect(){
   if (!connected) render();
 }
 
+function setStep(isLong){
+  longStep = isLong;
+  $('stepN').classList.toggle('sel', !isLong); $('stepL').classList.toggle('sel', isLong);
+}
 async function cmd(c){
   if (!connected) return;
+  const body = {cmd:c};
+  if (longStep && FLAT.includes(c) && st && st.limits) body.step = st.limits.long_step;
   try {
-    const r = await fetch('/api/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:c})});
+    const r = await fetch('/api/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const j = await r.json(); toast((j.ok?'✓ ':'ℹ️ ')+j.msg);
   } catch(e){ toast('הקשר עם הרחפן לא זמין כרגע'); }
 }
@@ -114,13 +131,16 @@ function render(){
   document.querySelector('[data-c="stop"]').disabled = !(fcOk && st.in_guided);
   $('takeoff').disabled = !canFly; $('land').disabled = !canFly;
   $('alt').textContent = 'גובה ' + (fcOk && st.alt!=null ? st.alt.toFixed(1)+" מ'" : '—');
+  if (st && st.limits) {
+    $('stepN').textContent = st.limits.step + " מ'"; $('stepL').textContent = st.limits.long_step + " מ'";
+  }
   const bat = fcOk && st.checks.find(c=>c.id==='battery');
   $('bat').textContent = 'סוללה ' + (bat && bat.ok ? bat.text : '—');
   const R = st && st.requests ? st.requests.slice().reverse() : [];
   const key = R.length ? R[0].t + ':' + R.length : '';
   if (key !== render.lastKey) {
     render.lastKey = key;
-    const he = {yaw_left:'סיבוב שמאלה', yaw_right:'סיבוב ימינה', takeoff:'המראה', land:'נחיתה', forward:'קדימה', back:'אחורה', left:'שמאלה', right:'ימינה', up:'למעלה', down:'למטה', stop:'ריחוף'};
+    const he = {yaw_left:'סיבוב שמאלה', yaw_right:'סיבוב ימינה', takeoff:'המראה', land:'נחיתה', forward:'קדימה', back:'אחורה', left:'שמאלה', right:'ימינה', up:'למעלה', down:'למטה', stop:'ריחוף', home:'חזרה לנקודת ההמראה'};
     const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
     $('log').innerHTML = R.length ? R.map(r => `<div class="r"><span class="t">${r.time}</span><span class="${r.ok?'ok':'no'}">${r.ok?'✓':'·'}</span><span><b>${he[r.cmd]||esc(r.cmd)}</b> – ${esc(r.msg)}</span></div>`).join('')
                                   : '<div class="empty">עוד לא נשלחו בקשות</div>';

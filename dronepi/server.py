@@ -65,6 +65,7 @@ class Drone:
         self.last_move = 0.0
         self.tlog = None      # open black-box file while armed
         self.disarmed_at = None
+        self.home = None      # takeoff point (local x, y), set when the drone arms
 
     # ---------- link ----------
     def connect(self):
@@ -139,6 +140,8 @@ class Drone:
             if armed:
                 self.disarmed_at = None
                 if self.tlog is None:
+                    lp = self.get("LOCAL_POSITION_NED")
+                    self.home = (lp.x, lp.y) if lp else (0.0, 0.0)
                     os.makedirs(self.cfg.flights_dir, exist_ok=True)
                     path = os.path.join(self.cfg.flights_dir,
                                         time.strftime("%Y%m%d-%H%M%S") + ".tlog")
@@ -278,7 +281,8 @@ class Drone:
             "checks": [{"id": i, "name": n, "ok": ok, "text": t} for i, n, ok, t in checks],
             "statustext": list(self.statustext), "events": list(self.events),
             "requests": list(self.requests),
-            "limits": {"step": self.cfg.step, "max_alt": self.cfg.max_alt,
+            "home": [round(self.home[0], 2), round(self.home[1], 2)] if self.home else None,
+            "limits": {"step": self.cfg.step, "long_step": self.cfg.long_step, "max_alt": self.cfg.max_alt,
                        "min_alt": self.cfg.min_alt, "takeoff_alt": self.cfg.takeoff_alt},
         }
 
@@ -309,8 +313,11 @@ class Drone:
     def _hold(self):
         self._offset(0, 0, 0)
 
-    def command(self, cmd):
-        """Returns (ok, message). Refuses anything unsafe."""
+    def command(self, cmd, step=None):
+        """Returns (ok, message). Refuses anything unsafe.
+
+        step: move distance for forward/back/left/right – the normal step or the long step only.
+        """
         st = self.state()
         if cmd == "stop":  # always allowed while the Pi is in control
             if st["mode"] != "GUIDED":
@@ -348,12 +355,34 @@ class Drone:
             name = "סיבוב שמאלה" if cmd == "yaw_left" else "סיבוב ימינה"
             self.event("%s %d°" % (name, self.cfg.yaw_step))
             return True, name
+        if cmd == "home":
+            if not st["armed"] or st["landed"]:
+                return False, "זמין אחרי ההמראה"
+            lp = self.get("LOCAL_POSITION_NED")
+            if not self.home or not lp:
+                return False, "נקודת ההמראה לא ידועה"
+            dist = math.hypot(lp.x - self.home[0], lp.y - self.home[1])
+            # fly back to the takeoff point at the current height
+            mask = 0b110111111000  # use position only
+            self.mav.mav.set_position_target_local_ned_send(
+                0, self.target[0], self.target[1], mavutil.mavlink.MAV_FRAME_LOCAL_NED, mask,
+                self.home[0], self.home[1], lp.z, 0, 0, 0, 0, 0, 0, 0, 0)
+            self.last_move = time.time()
+            self.event("חזרה לנקודת ההמראה (%.1f מ')" % dist)
+            return True, "חוזר לנקודת ההמראה (%.1f מ')" % dist
         moves = {"forward": (1, 0, 0), "back": (-1, 0, 0), "left": (0, -1, 0),
                  "right": (0, 1, 0), "up": (0, 0, -1), "down": (0, 0, 1)}
         if cmd in moves:
             if not st["armed"] or st["landed"]:
                 return False, "זמין אחרי ההמראה"
-            f, r, d = (v * self.cfg.step for v in moves[cmd])
+            size = self.cfg.step
+            if step is not None and cmd not in ("up", "down"):
+                try:
+                    if abs(float(step) - self.cfg.long_step) < 1e-6:
+                        size = self.cfg.long_step
+                except (TypeError, ValueError):
+                    pass
+            f, r, d = (v * size for v in moves[cmd])
             alt = st["alt"]
             if alt is not None and d:
                 new_alt = alt - d
@@ -365,8 +394,8 @@ class Drone:
             self.last_move = time.time()
             names = {"forward": "קדימה", "back": "אחורה", "left": "שמאלה",
                      "right": "ימינה", "up": "למעלה", "down": "למטה"}
-            self.event("%s %.1f מ'" % (names[cmd], self.cfg.step))
-            return True, names[cmd]
+            self.event("%s %.1f מ'" % (names[cmd], size))
+            return True, names[cmd] if size == self.cfg.step else "%s %.0f מ'" % (names[cmd], size)
         return False, "לא זיהיתי את הפקודה"
 
 
@@ -486,7 +515,7 @@ def make_handler(drone, cfg):
             if self.path == "/api/cmd":
                 drone.phone_poll()
                 c = str(data.get("cmd", ""))[:20]
-                ok, msg = drone.command(c)
+                ok, msg = drone.command(c, data.get("step"))
                 drone.log_request(c, ok, msg)
                 return self._send(200, {"ok": ok, "msg": msg})
             if self.path == "/api/update":
@@ -513,6 +542,7 @@ def main():
     p.add_argument("--enable-flight", action="store_true",
                    help="allow flight commands (default: stage 0, read-only)")
     p.add_argument("--step", type=float, default=0.5, help="move step, m")
+    p.add_argument("--long-step", type=float, default=2.0, help="long move step (phone toggle), m")
     p.add_argument("--yaw-step", type=int, default=30, help="rotate step, degrees")
     p.add_argument("--takeoff-alt", type=float, default=1.0, help="takeoff altitude, m")
     p.add_argument("--max-alt", type=float, default=3.0, help="highest allowed up-step, m")

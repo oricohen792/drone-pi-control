@@ -9,6 +9,7 @@ and drives the server's HTTP API like the phone page does.
 """
 import argparse
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -178,6 +179,26 @@ def main():
             # yaw 0 at home: forward = +x (north), right = +y (east)
             check("%s moves ~0.5 m" % cmd, r["ok"] and 0.3 < moved < 0.8,
                   "moved %.2f m (%s -> %s)" % (moved, before, after))
+
+        before = state()["pos"]
+        r = api("/api/cmd", {"cmd": "forward", "step": 2.0})
+        after = settle()
+        moved = after[0] - before[0]
+        check("long step: forward moves ~2 m", r["ok"] and 1.6 < moved < 2.4, "moved %.2f m" % moved)
+        r = api("/api/cmd", {"cmd": "forward", "step": 9})
+        after2 = settle()
+        check("odd step size falls back to 0.5 m", r["ok"] and 0.3 < after2[0] - after[0] < 0.8,
+              "moved %.2f m" % (after2[0] - after[0]))
+
+        s = state()
+        r = api("/api/cmd", {"cmd": "home"})
+        after = settle(25)
+        home = s["home"]
+        off = math.hypot(after[0] - home[0], after[1] - home[1])
+        dist = math.hypot(s["pos"][0] - home[0], s["pos"][1] - home[1])
+        # SITL's simulated flow stops every move ~20-25% short (the 0.5 m steps too), so judge it relative
+        check("home flies back to the takeoff point", r["ok"] and off < max(0.4, 0.35 * dist) and abs(after[2] - s["pos"][2]) < 0.3,
+              "%s, %.2f m from home %s, alt %.2f -> %.2f" % (r["msg"], off, home, s["pos"][2], after[2]))
 
         a0 = state()["alt"]
         r = api("/api/cmd", {"cmd": "up"})
