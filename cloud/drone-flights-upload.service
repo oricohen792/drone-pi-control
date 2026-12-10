@@ -1,0 +1,14 @@
+[Unit]
+Description=drone-pi black-box upload (flights from the drone's Raspberry Pi -> flights.html)
+After=network.target
+
+[Service]
+User=ec2-user
+Environment=PORT=3410
+Environment=FLIGHTS_DIR=/var/lib/robot-flights
+ExecStart=/usr/local/bin/node /opt/drone-flights/flights-upload.mjs
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

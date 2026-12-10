@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>שליטה ברחפן</title>
+<style>
+  :root { --bg:#111; --card:#1d1d1d; --fg:#eee; --mute:#999; --ok:#2e9e4f; --bad:#c0392b; --warn:#d68910; --btn:#2c3e50; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Arial,sans-serif; background:var(--bg); color:var(--fg); }
+  header { position:sticky; top:0; background:#000; padding:10px 14px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; z-index:2; }
+  .pill { padding:4px 10px; border-radius:20px; font-weight:600; font-size:14px; background:#333; }
+  .pill.ok { background:var(--ok); } .pill.bad { background:var(--bad); } .pill.warn { background:var(--warn); }
+  nav { display:flex; } nav button { flex:1; padding:12px; font-size:17px; background:#222; color:var(--fg); border:0; border-bottom:3px solid transparent; }
+  nav button.on { border-bottom-color:#3498db; background:#1a1a1a; }
+  main { padding:12px 14px 40px; max-width:520px; margin:auto; }
+  .card { background:var(--card); border-radius:12px; padding:12px; margin-bottom:12px; }
+  .row { display:flex; justify-content:space-between; padding:7px 0; border-bottom:1px solid #2a2a2a; font-size:16px; }
+  .row:last-child { border-bottom:0; }
+  .dot { display:inline-block; width:12px; height:12px; border-radius:50%; margin-left:8px; background:var(--bad); }
+  .dot.ok { background:var(--ok); }
+  .mute { color:var(--mute); font-size:13px; }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+  .grid button, .big { font-size:20px; padding:18px 6px; border-radius:12px; border:0; background:var(--btn); color:#fff; font-weight:600; }
+  .grid button:disabled, .big:disabled { opacity:.3; }
+  .big { width:100%; margin-bottom:10px; }
+  .stop { background:var(--bad); font-size:24px; padding:22px; }
+  .takeoff { background:var(--ok); } .land { background:var(--warn); }
+  #why { color:var(--warn); font-size:15px; margin:0 0 10px; }
+  #toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:#333; padding:10px 16px; border-radius:10px; display:none; max-width:90%; z-index:3; }
+  pre { white-space:pre-wrap; margin:0; font-size:13px; color:#bbb; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <span id="link" class="pill bad">אין חיבור ל-Pi</span>
+  <span id="mode" class="pill">מצב: ?</span>
+  <span id="armed" class="pill">?</span>
+  <span id="alt" class="pill">גובה: ?</span>
+</header>
+<nav>
+  <button id="tab-check" class="on" onclick="tab('check')">בדיקה</button>
+  <button id="tab-fly" onclick="tab('fly')">טיסה</button>
+</nav>
+<main>
+  <section id="check">
+    <div class="card" id="checks"></div>
+    <div class="card"><div class="mute">ערוצי שלט (1-8)</div><div id="rc" class="row">—</div></div>
+    <div class="card"><div class="mute">מיקום x/y/z (מ') · זוויות roll/pitch/yaw</div><div id="pos" class="row">—</div></div>
+    <div class="card"><div class="mute">הודעות מ-ArduPilot</div><pre id="statustext">—</pre></div>
+    <div class="card"><div class="mute">מה ה-Pi עשה</div><pre id="events">—</pre></div>
+    <button class="big" style="background:#444" onclick="update()">עדכן תוכנה (רק כשלא חמוש)</button>
+  </section>
+
+  <section id="fly" class="hidden">
+    <p id="why"></p>
+    <button class="big stop" onclick="cmd('stop')">✋ עצור</button>
+    <div class="grid">
+      <button class="takeoff" onclick="cmd('takeoff')">המראה</button>
+      <button onclick="cmd('forward')">▲ קדימה</button>
+      <button onclick="cmd('up')">⤒ למעלה</button>
+      <button onclick="cmd('right')">ימינה ▶</button>
+      <button disabled style="opacity:0"></button>
+      <button onclick="cmd('left')">◀ שמאלה</button>
+      <button class="land" onclick="cmd('land')">נחיתה</button>
+      <button onclick="cmd('back')">▼ אחורה</button>
+      <button onclick="cmd('down')">⤓ למטה</button>
+    </div>
+    <p class="mute" id="limits"></p>
+    <p class="mute">השלט תמיד גובר: העברת המתג מ-GUIDED מחזירה שליטה מיד. אם הטלפון מתנתק – ה-Pi שולח עצירה אחת (ריחוף במקום) ולא עושה יותר כלום.</p>
+  </section>
+</main>
+<div id="toast"></div>
+<script>
+let lastOk = 0, st = null;
+const $ = id => document.getElementById(id);
+function tab(t){ for (const x of ['check','fly']) { $(x).classList.toggle('hidden', x!==t); $('tab-'+x).classList.toggle('on', x===t); } }
+function toast(m){ const t=$('toast'); t.textContent=m; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',3000); }
+function pill(el, text, cls){ el.textContent=text; el.className='pill '+(cls||''); }
+async function cmd(c){
+  try { const r = await fetch('/api/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:c})});
+        const j = await r.json(); toast((j.ok?'✓ ':'✗ ')+j.msg); }
+  catch(e){ toast('✗ אין חיבור ל-Pi'); }
+}
+async function update(){
+  if(!confirm('לעדכן את התוכנה? (ה-Pi צריך אינטרנט)')) return;
+  try { const r = await fetch('/api/update',{method:'POST'}); const j = await r.json(); toast(j.msg); } catch(e){ toast('נכשל'); }
+}
+function render(s){
+  st = s;
+  const fc = s.checks.find(c=>c.id==='fc').ok;
+  pill($('mode'), 'מצב: '+(s.mode||'?'), s.in_guided?'ok':'');
+  pill($('armed'), s.armed?'חמוש':'לא חמוש', s.armed?'warn':'');
+  pill($('alt'), 'גובה: '+(s.alt==null?'?':s.alt.toFixed(2)+' מ\''));
+  $('checks').innerHTML = s.checks.map(c=>`<div class="row"><span><span class="dot ${c.ok?'ok':''}"></span>${c.name}</span><span>${c.text}</span></div>`).join('');
+  $('rc').textContent = s.rc ? s.rc.join(' · ') : '—';
+  $('pos').textContent = (s.pos?s.pos.join(' / '):'—') + '   ·   ' + (s.att?s.att.join(' / '):'—');
+  $('statustext').textContent = s.statustext.length ? s.statustext.join('\n') : '—';
+  $('events').textContent = s.events.length ? s.events.join('\n') : '—';
+  $('why').textContent = s.can_fly ? '' : s.why_not.join(' · ');
+  document.querySelectorAll('#fly .grid button').forEach(b=>{ if(b.textContent) b.disabled = !s.can_fly; });
+  const L = s.limits; $('limits').textContent = `צעד ${L.step} מ' · המראה ל-${L.takeoff_alt} מ' · גובה מותר ${L.min_alt}–${L.max_alt} מ'`;
+}
+async function poll(){
+  try {
+    const r = await fetch('/api/state',{cache:'no-store'});
+    render(await r.json()); lastOk = Date.now();
+  } catch(e){}
+  const ok = Date.now()-lastOk < 1500;
+  pill($('link'), ok?'מחובר ל-Pi':'אין חיבור ל-Pi', ok?'ok':'bad');
+  if(!ok) document.querySelectorAll('#fly .grid button').forEach(b=>b.disabled=true);
+  setTimeout(poll, 300);
+}
+poll();
+</script>
+</body>
+</html>

@@ -1,0 +1,92 @@
+// drone-pi black-box upload: the drone's Raspberry Pi posts a finished flight here and it shows up
+// in the flights player (robot.16-76-185-174.sslip.io/flights.html). Node 24, no dependencies.
+// Listens on 127.0.0.1:3410 behind Caddy.
+//
+//   POST /api/flights/upload?id=gal-YYYYMMDD-HHMMSS   body: tar.gz of one flightlog-v1 folder named <id>/
+//        header X-Flight-Key: <key>                     -> {ok, id, flights}
+//   GET  /api/flights/health                           -> {ok}
+//
+// The folder lands in FLIGHTS_DIR/<id>/ and index.json is rebuilt (same rules as
+// robot-car/tools/flightlog/common.py build_index, including views.json).
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
+
+const PORT = +(process.env.PORT || 3410);
+const DIR = process.env.FLIGHTS_DIR || '/var/lib/robot-flights';
+const KEY = process.env.FLIGHT_KEY || 'drone-pi-upload';
+const MAX = 300 * 1024 * 1024;
+const ID_RE = /^gal-[0-9]{8}-[0-9]{6}$/;   // only drone-pi flights; never overwrites the dataset flights
+
+function buildIndex(write = true) {
+  const metas = [];
+  for (const d of fs.readdirSync(DIR).sort()) {
+    const f = path.join(DIR, d, 'meta.json');
+    if (!fs.existsSync(f)) continue;
+    try {
+      const m = JSON.parse(fs.readFileSync(f, 'utf8'));
+      const pick = {};
+      for (const k of ['id', 'title', 'source', 'vehicle', 'date', 'duration_s', 'video', 'summary', 'sensors_short', 'control']) pick[k] = m[k] ?? null;
+      metas.push(pick);
+    } catch { /* skip a broken folder */ }
+  }
+  let out = metas;
+  const vp = path.join(DIR, 'views.json');
+  if (fs.existsSync(vp)) {
+    const v = JSON.parse(fs.readFileSync(vp, 'utf8'));
+    const base = Object.fromEntries(metas.map(m => [m.id, m]));
+    out = metas.filter(m => !(v.hide || []).includes(m.id))
+      .concat((v.views || []).filter(e => base[e.base]).map(e => ({ ...base[e.base], ...e })));
+    if (v.order) out.sort((a, b) => (v.order.includes(a.id) ? v.order.indexOf(a.id) : 99) - (v.order.includes(b.id) ? v.order.indexOf(b.id) : 99));
+  }
+  if (!write) return out;
+  const tmp = path.join(DIR, '.index.json.tmp');
+  fs.writeFileSync(tmp, JSON.stringify({ flights: out }, null, 1));
+  fs.renameSync(tmp, path.join(DIR, 'index.json'));
+  return out.length;
+}
+
+// check mode: FLIGHTS_DIR=... node flights-upload.mjs --print-index  (prints what index.json would be, writes nothing)
+if (process.argv.includes('--print-index')) {
+  console.log(JSON.stringify({ flights: buildIndex(false) }, null, 1));
+  process.exit(0);
+}
+
+function json(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); }
+
+http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://x');
+  if (u.pathname === '/api/flights/health') return json(res, 200, { ok: true });
+  if (u.pathname !== '/api/flights/upload' || req.method !== 'POST') return json(res, 404, { ok: false });
+  if (req.headers['x-flight-key'] !== KEY) return json(res, 403, { ok: false, error: 'key' });
+  const id = u.searchParams.get('id') || '';
+  if (!ID_RE.test(id)) return json(res, 400, { ok: false, error: 'bad id' });
+  const parts = []; let n = 0, tooBig = false;
+  req.on('data', c => { n += c.length; if (n > MAX) tooBig = true; else parts.push(c); });
+  req.on('end', () => {
+    if (tooBig) return json(res, 413, { ok: false, error: 'too big' });
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'flight-'));
+    try {
+      const tgz = path.join(work, 'f.tgz');
+      fs.writeFileSync(tgz, Buffer.concat(parts));
+      execFileSync('tar', ['-xzf', tgz, '-C', work, '--no-same-owner', '--no-same-permissions', id]);
+      const src = path.join(work, id);
+      const meta = JSON.parse(fs.readFileSync(path.join(src, 'meta.json'), 'utf8'));
+      if (meta.id !== id) throw new Error('meta id mismatch');
+      const dst = path.join(DIR, id);
+      fs.rmSync(dst, { recursive: true, force: true });
+      fs.cpSync(src, dst, { recursive: true });
+      execFileSync('chmod', ['-R', 'a+rX', dst]);
+      const count = buildIndex();
+      console.log(new Date().toISOString(), 'stored', id, n, 'bytes;', count, 'flights');
+      json(res, 200, { ok: true, id, flights: count });
+    } catch (e) {
+      console.error('upload failed', id, e.message);
+      json(res, 400, { ok: false, error: e.message });
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  });
+}).listen(PORT, '127.0.0.1', () => console.log('flights-upload on', PORT, 'dir', DIR));

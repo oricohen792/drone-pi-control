@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+"""drone-pi: phone control page for an ArduPilot drone, served from a Raspberry Pi.
+
+The Pi talks to the flight controller over MAVLink (UART on the real drone,
+TCP/UDP for SITL) and serves one web page that the pilot opens on the phone.
+
+Safety model (agreed with the pilot):
+  * The remote's mode switch is the brake. The Pi never changes the flight mode
+    except LAND, never arms or disarms, and every flight command is refused
+    unless the flight controller is in GUIDED (the pilot put it there).
+  * Stage 0 (default) is read-only: flight commands are off until the server is
+    started with --enable-flight.
+  * If the phone stops polling while the Pi is in control, the Pi sends one
+    "hold position" and then does nothing. It never tries to land on its own.
+
+Only dependency: pymavlink (stdlib HTTP server, no Flask).
+"""
+import argparse
+import json
+import logging
+import math
+import os
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from pymavlink import mavutil
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC = os.path.join(HERE, "static")
+log = logging.getLogger("dronepi")
+
+# EKF_STATUS_REPORT flags
+EKF_ATT, EKF_VEL_H, EKF_VEL_V, EKF_POS_H_REL = 1, 2, 4, 8
+EKF_POS_V_ABS, EKF_CONST_POS = 32, 128
+EKF_NEEDED = EKF_ATT | EKF_VEL_H | EKF_VEL_V | EKF_POS_H_REL | EKF_POS_V_ABS
+
+# Messages we ask the flight controller to stream, and how fast (Hz)
+STREAMS = {
+    "HEARTBEAT": 1, "SYS_STATUS": 2, "VFR_HUD": 4, "ATTITUDE": 4,
+    "LOCAL_POSITION_NED": 4, "GLOBAL_POSITION_INT": 4, "DISTANCE_SENSOR": 4,
+    "OPTICAL_FLOW": 4, "EKF_STATUS_REPORT": 2, "RC_CHANNELS": 2,
+    "EXTENDED_SYS_STATE": 1,
+}
+
+STALE_S = 2.5          # a sensor older than this counts as missing
+PHONE_TIMEOUT_S = 1.5  # no poll from the phone for this long = disconnected
+
+
+class Drone:
+    """Owns the MAVLink link, keeps the latest telemetry, sends commands."""
+
+    def __init__(self, device, baud, cfg):
+        self.device, self.baud, self.cfg = device, baud, cfg
+        self.lock = threading.Lock()
+        self.msgs = {}        # type -> (time, msg)
+        self.statustext = []  # last ArduPilot text messages
+        self.events = []      # what the Pi did, for the page
+        self.mav = None
+        self.target = (1, 1)
+        self.last_phone = 0.0
+        self.phone_was_connected = False
+        self.last_move = 0.0
+        self.tlog = None      # open black-box file while armed
+        self.disarmed_at = None
+
+    # ---------- link ----------
+    def connect(self):
+        while True:
+            try:
+                log.info("connecting to %s", self.device)
+                self.mav = mavutil.mavlink_connection(
+                    self.device, baud=self.baud,
+                    source_system=245, source_component=191)  # onboard computer, not the GCS id
+                hb = self.mav.wait_heartbeat(timeout=10)
+                if hb is None:
+                    raise TimeoutError("no heartbeat")
+                self.target = (self.mav.target_system, self.mav.target_component or 1)
+                self.event("מחובר לבקר הטיסה (sys %d)" % self.target[0])
+                self.request_streams()
+                return
+            except Exception as e:  # keep trying: the FC may still be booting
+                log.warning("connect failed: %s", e)
+                self.event("אין חיבור לבקר הטיסה, מנסה שוב...")
+                time.sleep(3)
+
+    def request_streams(self):
+        for name, hz in STREAMS.items():
+            msg_id = getattr(mavutil.mavlink, "MAVLINK_MSG_ID_" + name, None)
+            if msg_id is None:
+                continue
+            self.mav.mav.command_long_send(
+                self.target[0], self.target[1],
+                mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, 0,
+                msg_id, int(1e6 / hz), 0, 0, 0, 0, 0)
+
+    def reader(self):
+        last_hb_out = last_req = 0.0
+        while True:
+            now = time.time()
+            if now - last_hb_out > 1:  # tell the FC an onboard computer is here
+                self.mav.mav.heartbeat_send(
+                    mavutil.mavlink.MAV_TYPE_ONBOARD_CONTROLLER,
+                    mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
+                last_hb_out = now
+            if now - last_req > 15:  # re-request in case the FC rebooted
+                self.request_streams()
+                last_req = now
+            self.watchdog(now)
+            m = self.mav.recv_match(blocking=True, timeout=0.2)
+            if m is None:
+                continue
+            t = m.get_type()
+            if t == "BAD_DATA":
+                continue
+            if t == "HEARTBEAT" and m.get_srcSystem() != self.target[0]:
+                continue  # ignore other GCSs / ourselves
+            self.record(m)
+            with self.lock:
+                self.msgs[t] = (time.time(), m)
+                if t == "STATUSTEXT":
+                    self.statustext = (self.statustext + [
+                        time.strftime("%H:%M:%S ") + m.text])[-8:]
+                    log.info("FC: %s", m.text)
+
+    # ---------- black box ----------
+    def record(self, m):
+        """Write every MAVLink message to a .tlog, one file per armed flight.
+
+        Starts when the drone arms, stops 10 s after it disarms. The .tlog
+        format (8-byte usec timestamp + raw packet) opens in Mission Planner,
+        MAVExplorer and pymavlink.
+        """
+        now = time.time()
+        if m.get_type() == "HEARTBEAT" and m.get_srcSystem() == self.target[0]:
+            armed = bool(m.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
+            if armed:
+                self.disarmed_at = None
+                if self.tlog is None:
+                    os.makedirs(self.cfg.flights_dir, exist_ok=True)
+                    path = os.path.join(self.cfg.flights_dir,
+                                        time.strftime("%Y%m%d-%H%M%S") + ".tlog")
+                    self.tlog = open(path, "wb")
+                    self.event("הקלטה התחילה: " + os.path.basename(path))
+            elif self.tlog is not None:
+                if self.disarmed_at is None:
+                    self.disarmed_at = now
+                elif now - self.disarmed_at > 10:
+                    name = os.path.basename(self.tlog.name)
+                    self.tlog.close()
+                    self.tlog = None
+                    self.event("הקלטה נשמרה: " + name)
+        if self.tlog is not None:
+            buf = m.get_msgbuf()
+            if buf:
+                self.tlog.write(int(now * 1e6).to_bytes(8, "big") + bytes(buf))
+
+    def record_command(self, text):
+        """Mark Pi commands inside the flight log too (as a STATUSTEXT-like line)."""
+        if self.tlog is not None:
+            msg = self.mav.mav.statustext_encode(6, ("PI: " + text).encode()[:50])
+            msg.pack(self.mav.mav)
+            self.tlog.write(int(time.time() * 1e6).to_bytes(8, "big") + bytes(msg.get_msgbuf()))
+
+    def event(self, text):
+        try:
+            self.record_command(text)
+        except Exception:
+            pass  # never let logging break a command
+        log.info(text)
+        with self.lock:
+            self.events = (self.events + [time.strftime("%H:%M:%S ") + text])[-10:]
+
+    # ---------- telemetry ----------
+    def get(self, t):
+        with self.lock:
+            v = self.msgs.get(t)
+        if not v or time.time() - v[0] > STALE_S:
+            return None
+        return v[1]
+
+    def mode(self):
+        hb = self.get("HEARTBEAT")
+        if not hb:
+            return None
+        return mavutil.mode_string_v10(hb)
+
+    def armed(self):
+        hb = self.get("HEARTBEAT")
+        return bool(hb and hb.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
+
+    def landed(self):
+        es = self.get("EXTENDED_SYS_STATE")
+        if es:
+            return es.landed_state in (mavutil.mavlink.MAV_LANDED_STATE_ON_GROUND,
+                                       mavutil.mavlink.MAV_LANDED_STATE_UNDEFINED)
+        return not self.armed()
+
+    def rel_alt(self):
+        g = self.get("GLOBAL_POSITION_INT")
+        if g:
+            return g.relative_alt / 1000.0
+        lp = self.get("LOCAL_POSITION_NED")
+        return -lp.z if lp else None
+
+    def state(self):
+        hb = self.get("HEARTBEAT")
+        ss = self.get("SYS_STATUS")
+        hud = self.get("VFR_HUD")
+        att = self.get("ATTITUDE")
+        lp = self.get("LOCAL_POSITION_NED")
+        ds = self.get("DISTANCE_SENSOR")
+        of = self.get("OPTICAL_FLOW")
+        ekf = self.get("EKF_STATUS_REPORT")
+        rc = self.get("RC_CHANNELS")
+
+        ekf_ok = bool(ekf and (ekf.flags & EKF_NEEDED) == EKF_NEEDED
+                      and not ekf.flags & EKF_CONST_POS)
+        checks = [
+            ("phone", "טלפון ↔ Pi", True, "מחובר"),
+            ("fc", "Pi ↔ בקר טיסה", hb is not None,
+             "heartbeat תקין" if hb else "אין heartbeat"),
+            ("battery", "סוללה", bool(ss and ss.voltage_battery > 0),
+             "%.1fV %s" % (ss.voltage_battery / 1000.0,
+                           ("%d%%" % ss.battery_remaining) if ss.battery_remaining >= 0 else "")
+             if ss else "אין נתון"),
+            ("baro", "ברומטר (גובה)", hud is not None,
+             "%.2f מ'" % hud.alt if hud else "אין נתון"),
+            ("range", "ליידר לרצפה (MTF-01)", ds is not None,
+             "%.2f מ'" % (ds.current_distance / 100.0) if ds else "אין נתון"),
+            ("flow", "אופטיקל פלאו", bool(of and of.quality > 0),
+             "איכות %d/255" % of.quality if of else "אין נתון"),
+            ("ekf", "מיקום (EKF)", ekf_ok,
+             "יש מיקום" if ekf_ok else ("אין מיקום אופקי" if ekf else "אין נתון")),
+            ("rc", "שלט", bool(rc and rc.rssi != 0),
+             "מחובר" if rc and rc.rssi != 0 else "אין נתון"),
+        ]
+        mode = self.mode()
+        in_guided = mode == "GUIDED"
+        why = []
+        if not self.cfg.enable_flight:
+            why.append("שלב 0: פקודות טיסה כבויות")
+        if not hb:
+            why.append("אין חיבור לבקר הטיסה")
+        elif not in_guided:
+            why.append("המתג לא על Pi (GUIDED) – מצב נוכחי %s" % mode)
+        if hb and not ekf_ok:
+            why.append("אין מיקום תקין")
+        can_fly = not why
+        return {
+            "time": time.time(),
+            "mode": mode, "armed": self.armed(), "landed": self.landed(),
+            "in_guided": in_guided, "can_fly": can_fly, "why_not": why,
+            "flight_enabled": self.cfg.enable_flight,
+            "alt": self.rel_alt(),
+            "pos": [round(lp.x, 2), round(lp.y, 2), round(-lp.z, 2)] if lp else None,
+            "att": [round(math.degrees(att.roll), 1), round(math.degrees(att.pitch), 1),
+                    round(math.degrees(att.yaw), 1)] if att else None,
+            "rc": [getattr(rc, "chan%d_raw" % i) for i in range(1, 9)] if rc else None,
+            "checks": [{"id": i, "name": n, "ok": ok, "text": t} for i, n, ok, t in checks],
+            "statustext": list(self.statustext), "events": list(self.events),
+            "limits": {"step": self.cfg.step, "max_alt": self.cfg.max_alt,
+                       "min_alt": self.cfg.min_alt, "takeoff_alt": self.cfg.takeoff_alt},
+        }
+
+    # ---------- commands ----------
+    def phone_poll(self):
+        self.last_phone = time.time()
+        if not self.phone_was_connected:
+            self.phone_was_connected = True
+            self.event("טלפון מחובר")
+
+    def watchdog(self, now):
+        if self.phone_was_connected and now - self.last_phone > PHONE_TIMEOUT_S:
+            self.phone_was_connected = False
+            if self.cfg.enable_flight and self.mode() == "GUIDED" and self.armed():
+                self._hold()
+                self.event("הטלפון התנתק – נשלחה פקודת עצירה אחת (ריחוף במקום)")
+            else:
+                self.event("הטלפון התנתק")
+
+    def _offset(self, fwd, right, down):
+        # position offset from the current position, in the drone's body frame
+        mask = 0b110111111000  # use position only
+        self.mav.mav.set_position_target_local_ned_send(
+            0, self.target[0], self.target[1],
+            mavutil.mavlink.MAV_FRAME_BODY_OFFSET_NED, mask,
+            fwd, right, down, 0, 0, 0, 0, 0, 0, 0, 0)
+
+    def _hold(self):
+        self._offset(0, 0, 0)
+
+    def command(self, cmd):
+        """Returns (ok, message). Refuses anything unsafe."""
+        st = self.state()
+        if cmd == "stop":  # always allowed while the Pi is in control
+            if st["mode"] != "GUIDED":
+                return False, "המתג לא על Pi – אין מה לעצור"
+            self._hold()
+            self.event("עצור – ריחוף במקום")
+            return True, "עוצר"
+        if not st["can_fly"]:
+            return False, "לא ניתן: " + "; ".join(st["why_not"])
+        if cmd == "takeoff":
+            if not st["armed"]:
+                return False, "הרחפן לא חמוש – גל מחמש מהשלט"
+            if not st["landed"]:
+                return False, "הרחפן כבר באוויר"
+            self.mav.mav.command_long_send(
+                self.target[0], self.target[1],
+                mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0,
+                0, 0, 0, 0, 0, 0, self.cfg.takeoff_alt)
+            self.event("המראה ל-%.1f מ'" % self.cfg.takeoff_alt)
+            return True, "ממריא"
+        if cmd == "land":
+            self.mav.mav.command_long_send(
+                self.target[0], self.target[1],
+                mavutil.mavlink.MAV_CMD_NAV_LAND, 0, 0, 0, 0, 0, 0, 0, 0)
+            self.event("נחיתה")
+            return True, "נוחת"
+        moves = {"forward": (1, 0, 0), "back": (-1, 0, 0), "left": (0, -1, 0),
+                 "right": (0, 1, 0), "up": (0, 0, -1), "down": (0, 0, 1)}
+        if cmd in moves:
+            if not st["armed"] or st["landed"]:
+                return False, "הרחפן לא באוויר"
+            f, r, d = (v * self.cfg.step for v in moves[cmd])
+            alt = st["alt"]
+            if alt is not None and d:
+                new_alt = alt - d
+                if new_alt > self.cfg.max_alt:
+                    return False, "מעל גובה מקסימלי (%.1f מ')" % self.cfg.max_alt
+                if new_alt < self.cfg.min_alt:
+                    return False, "מתחת לגובה מינימלי (%.1f מ') – לנחיתה לחץ נחיתה" % self.cfg.min_alt
+            self._offset(f, r, d)
+            self.last_move = time.time()
+            names = {"forward": "קדימה", "back": "אחורה", "left": "שמאלה",
+                     "right": "ימינה", "up": "למעלה", "down": "למטה"}
+            self.event("%s %.1f מ'" % (names[cmd], self.cfg.step))
+            return True, names[cmd]
+        return False, "פקודה לא מוכרת"
+
+
+def uploader(drone, cfg):
+    """After a flight: convert each finished .tlog and post it to the black-box server.
+
+    Runs forever; a flight is retried every minute until the Pi has internet
+    (e.g. back on the home Wi-Fi). Uploaded files get a '<name>.uploaded' marker.
+    """
+    import tarfile
+    import tempfile
+    import urllib.request
+    import flightlog
+    while True:
+        time.sleep(30)
+        if not cfg.upload_url or drone.armed():
+            continue
+        try:
+            names = sorted(os.listdir(cfg.flights_dir))
+        except FileNotFoundError:
+            continue
+        for name in names:
+            src = os.path.join(cfg.flights_dir, name)
+            if not name.endswith(".tlog") or os.path.exists(src + ".uploaded"):
+                continue
+            if drone.tlog is not None and os.path.abspath(drone.tlog.name) == os.path.abspath(src):
+                continue  # still recording
+            fid = "gal-" + name[:-5]
+            try:
+                with tempfile.TemporaryDirectory() as work:
+                    flightlog.convert(src, os.path.join(work, fid))
+                    tgz = os.path.join(work, fid + ".tgz")
+                    with tarfile.open(tgz, "w:gz") as tf:
+                        tf.add(os.path.join(work, fid), arcname=fid)
+                    with open(tgz, "rb") as f:
+                        body = f.read()
+                req = urllib.request.Request(cfg.upload_url + "?id=" + fid, data=body, method="POST",
+                                             headers={"X-Flight-Key": cfg.upload_key,
+                                                      "Content-Type": "application/gzip"})
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    res = json.loads(r.read())
+                if res.get("ok"):
+                    open(src + ".uploaded", "w").write(time.strftime("%Y-%m-%d %H:%M:%S"))
+                    drone.event("טיסה %s עלתה לשרת" % fid)
+            except ValueError as e:  # empty/unreadable log: mark so we don't retry forever
+                open(src + ".uploaded", "w").write("skipped: %s" % e)
+            except Exception as e:
+                log.info("upload %s later: %s", fid, e)
+                break  # no internet: try again next round
+
+
+def make_handler(drone, cfg):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *a):
+            pass
+
+        def _send(self, code, body, ctype="application/json; charset=utf-8"):
+            if isinstance(body, (dict, list)):
+                body = json.dumps(body, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path in ("/", "/index.html"):
+                with open(os.path.join(STATIC, "index.html"), "rb") as f:
+                    return self._send(200, f.read(), "text/html; charset=utf-8")
+            if self.path.startswith("/api/state"):
+                drone.phone_poll()
+                return self._send(200, drone.state())
+            self._send(404, {"error": "not found"})
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                data = json.loads(self.rfile.read(n) or b"{}")
+            except ValueError:
+                data = {}
+            if self.path == "/api/cmd":
+                drone.phone_poll()
+                ok, msg = drone.command(str(data.get("cmd", "")))
+                return self._send(200, {"ok": ok, "msg": msg})
+            if self.path == "/api/update":
+                if drone.armed():
+                    return self._send(200, {"ok": False, "msg": "לא מעדכנים כשהרחפן חמוש"})
+                r = subprocess.run(["git", "-C", os.path.dirname(HERE), "pull", "--ff-only"],
+                                   capture_output=True, text=True, timeout=60)
+                out = (r.stdout + r.stderr).strip()[-400:]
+                if r.returncode == 0 and cfg.restart_cmd:
+                    threading.Timer(1, lambda: os.system(cfg.restart_cmd)).start()
+                return self._send(200, {"ok": r.returncode == 0, "msg": out or "אין שינוי"})
+            self._send(404, {"error": "not found"})
+
+    return H
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--device", default="/dev/ttyAMA0",
+                   help="MAVLink link: /dev/ttyAMA0 on the Pi, tcp:127.0.0.1:5762 for SITL")
+    p.add_argument("--baud", type=int, default=921600)
+    p.add_argument("--port", type=int, default=80)
+    p.add_argument("--enable-flight", action="store_true",
+                   help="allow flight commands (default: stage 0, read-only)")
+    p.add_argument("--step", type=float, default=0.5, help="move step, m")
+    p.add_argument("--takeoff-alt", type=float, default=1.0, help="takeoff altitude, m")
+    p.add_argument("--max-alt", type=float, default=3.0, help="highest allowed up-step, m")
+    p.add_argument("--min-alt", type=float, default=0.5, help="lowest allowed down-step, m")
+    p.add_argument("--restart-cmd", default="sudo systemctl restart drone-pi",
+                   help="command run after a successful update ('' to skip)")
+    p.add_argument("--log", default=os.path.expanduser("~/drone-pi.log"))
+    p.add_argument("--flights-dir", default=os.path.expanduser("~/flights"),
+                   help="black-box .tlog files, one per armed flight")
+    p.add_argument("--upload-url", default="https://robot.16-76-185-174.sslip.io/api/flights/upload",
+                   help="black-box server ('' to keep flights only on the Pi)")
+    p.add_argument("--upload-key", default="drone-pi-upload")
+    cfg = p.parse_args()
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s",
+                        handlers=[logging.StreamHandler(), logging.FileHandler(cfg.log)])
+    drone = Drone(cfg.device, cfg.baud, cfg)
+    drone.event("שרת עלה – %s" % ("פקודות טיסה פעילות" if cfg.enable_flight else "שלב 0, קריאה בלבד"))
+
+    def link():
+        while True:
+            drone.connect()
+            try:
+                drone.reader()
+            except Exception as e:
+                log.exception("link error: %s", e)
+                drone.event("החיבור לבקר נפל: %s" % e)
+                time.sleep(1)
+
+    threading.Thread(target=link, daemon=True).start()
+    threading.Thread(target=uploader, args=(drone, cfg), daemon=True).start()
+    srv = ThreadingHTTPServer(("0.0.0.0", cfg.port), make_handler(drone, cfg))
+    log.info("http on :%d", cfg.port)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

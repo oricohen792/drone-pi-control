@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Black box: a drone-pi .tlog -> "flightlog v1" folder, the format our flights.html player reads.
+
+One flight = one folder: meta.json, data.json (uniform 20 Hz channels), paths.json
+(top-down path), events.json (what the Pi did + ArduPilot messages), raw.tlog.
+Same channel keys as robot-car/tools/flightlog/common.py.
+
+  python3 flightlog.py ~/flights/20261210-151200.tlog --out /tmp/out
+"""
+import argparse
+import json
+import math
+import os
+import shutil
+
+import numpy as np
+from pymavlink import mavutil
+
+RATE = 20.0
+CHANNELS = {
+    "gyro.x": ("Roll rate", "deg/s", "gyro"), "gyro.y": ("Pitch rate", "deg/s", "gyro"), "gyro.z": ("Yaw rate", "deg/s", "gyro"),
+    "att.roll": ("Roll", "deg", "att"), "att.pitch": ("Pitch", "deg", "att"), "att.yaw": ("Yaw", "deg", "att"),
+    "vel.x": ("Vel X", "m/s", "vel"), "vel.y": ("Vel Y", "m/s", "vel"), "vel.z": ("Vel Z", "m/s", "vel"),
+    "pos.x": ("Pos X", "m", "pos"), "pos.y": ("Pos Y", "m", "pos"), "pos.z": ("Pos Z", "m", "pos"),
+    "alt": ("Altitude", "m", "alt"),
+    "battery.v": ("Voltage", "V", "battery"), "battery.a": ("Current", "A", "current"),
+    "rc.roll": ("Stick roll", "%", "rc"), "rc.pitch": ("Stick pitch", "%", "rc"), "rc.yaw": ("Stick yaw", "%", "rc"),
+    "rc.throttle": ("Throttle", "%", "throttle"),
+    "rssi": ("Link quality", "%", "rssi"),
+    "range.down": ("Range down", "m", "range"),
+}
+
+
+def write_flight(out, meta, duration, series, extras):
+    os.makedirs(out, exist_ok=True)
+    t = np.arange(0, duration, 1.0 / RATE)
+    cols, chans, stats = {}, [], {}
+    for key, (ts, vs) in series.items():
+        ts, vs = np.asarray(ts, float), np.asarray(vs, float)
+        ok = np.isfinite(ts) & np.isfinite(vs)
+        if ok.sum() < 2:
+            continue
+        v = np.round(np.interp(t, ts[ok], vs[ok]), 3)
+        label, unit, group = CHANNELS[key]
+        cols[key] = [float(x) for x in v]
+        chans.append({"key": key, "label": label, "unit": unit, "group": group})
+        stats[key] = {"min": float(v.min()), "max": float(v.max()), "mean": round(float(v.mean()), 3)}
+    with open(os.path.join(out, "data.json"), "w") as f:
+        json.dump({"rate_hz": RATE, "n": len(t), "cols": cols}, f, separators=(",", ":"))
+    for name, obj in extras.items():
+        with open(os.path.join(out, name + ".json"), "w", encoding="utf-8") as f:
+            json.dump(obj, f, separators=(",", ":"), ensure_ascii=False)
+    meta = dict(meta, format="flightlog-v1", rate_hz=RATE, duration_s=round(duration, 3),
+                channels=chans, stats=stats, extras=sorted(extras))
+    with open(os.path.join(out, "meta.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=1)
+    return meta
+
+
+def convert(tlog, out, vehicle="Gal's drone (ArduPilot + Raspberry Pi 5)"):
+    mlog = mavutil.mavlink_connection(tlog, dialect="ardupilotmega")
+    S = {k: ([], []) for k in CHANNELS}
+    path, events = [], []
+    t0 = None
+    last_mode = None
+
+    def add(key, t, v):
+        S[key][0].append(t); S[key][1].append(v)
+
+    while True:
+        m = mlog.recv_match()
+        if m is None:
+            break
+        typ = m.get_type()
+        if typ == "BAD_DATA":
+            continue
+        ts = getattr(m, "_timestamp", None)
+        if ts is None:
+            continue
+        if t0 is None:
+            t0 = ts
+        t = ts - t0
+        if typ == "ATTITUDE":
+            add("att.roll", t, math.degrees(m.roll)); add("att.pitch", t, math.degrees(m.pitch))
+            add("att.yaw", t, math.degrees(m.yaw))
+            add("gyro.x", t, math.degrees(m.rollspeed)); add("gyro.y", t, math.degrees(m.pitchspeed))
+            add("gyro.z", t, math.degrees(m.yawspeed))
+        elif typ == "LOCAL_POSITION_NED":
+            add("pos.x", t, m.x); add("pos.y", t, m.y); add("pos.z", t, -m.z)
+            add("vel.x", t, m.vx); add("vel.y", t, m.vy); add("vel.z", t, -m.vz)
+            path.append([round(t, 3), round(m.x, 3), round(m.y, 3)])
+        elif typ == "GLOBAL_POSITION_INT":
+            add("alt", t, m.relative_alt / 1000.0)
+        elif typ == "SYS_STATUS":
+            if m.voltage_battery > 0:
+                add("battery.v", t, m.voltage_battery / 1000.0)
+            if m.current_battery >= 0:
+                add("battery.a", t, m.current_battery / 100.0)
+        elif typ == "DISTANCE_SENSOR":
+            add("range.down", t, m.current_distance / 100.0)
+        elif typ == "RC_CHANNELS":
+            pct = lambda pwm: (pwm - 1500) / 5.0
+            add("rc.roll", t, pct(m.chan1_raw)); add("rc.pitch", t, pct(m.chan2_raw))
+            add("rc.throttle", t, (m.chan3_raw - 1000) / 10.0); add("rc.yaw", t, pct(m.chan4_raw))
+            if m.rssi not in (0, 255):
+                add("rssi", t, m.rssi / 2.54)
+        elif typ == "HEARTBEAT" and m.get_srcSystem() == 1:
+            mode = mavutil.mode_string_v10(m)
+            if mode != last_mode:
+                events.append([round(t, 3), "mode " + mode])
+                last_mode = mode
+        elif typ == "STATUSTEXT":
+            txt = m.text if isinstance(m.text, str) else m.text.decode("utf-8", "replace")
+            events.append([round(t, 3), txt.rstrip("\x00")])
+
+    if t0 is None:
+        raise ValueError("empty log")
+    duration = max((v[0][-1] for v in S.values() if v[0]), default=0.0)
+    series = {k: v for k, v in S.items() if len(v[0]) >= 2}
+    fid = "gal-" + os.path.splitext(os.path.basename(tlog))[0]
+    stamp = os.path.splitext(os.path.basename(tlog))[0]
+    date = "%s-%s-%s %s:%s" % (stamp[0:4], stamp[4:6], stamp[6:8], stamp[9:11], stamp[11:13]) if len(stamp) >= 13 else None
+    pi_cmds = sum(1 for e in events if e[1].startswith("PI: "))
+    meta = {
+        "id": fid,
+        "title": "Gal's drone – Pi flight %s" % (date or stamp),
+        "summary": "Real flight recorded on the drone's Raspberry Pi (drone-pi). %d Pi commands, %d events. "
+                   "Path = ArduPilot local position (optical flow)." % (pi_cmds, len(events)),
+        "source": "drone-pi black box (.tlog, MAVLink)",
+        "vehicle": vehicle, "date": date,
+        "video": None,
+        "sensors_short": "ArduPilot EKF (optical flow MTF-01 + baro) · down rangefinder · battery · remote",
+        "control": "pilot + Pi (GUIDED)",
+        "device": {"log_file": os.path.basename(tlog)},
+    }
+    extras = {"events": {"note": "t (s), text. 'PI: ' = command from the phone page", "events": events}}
+    if len(path) >= 2:
+        extras["paths"] = {"note": "x (north), y (east) in metres; ArduPilot local position from optical flow",
+                           "baseline": path, "vo": [], "slam": []}
+    meta = write_flight(out, meta, duration, series, extras)
+    shutil.copy(tlog, os.path.join(out, "raw.tlog"))
+    return meta
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("tlog")
+    p.add_argument("--out", required=True)
+    a = p.parse_args()
+    m = convert(a.tlog, a.out)
+    print(m["id"], "%.1f s" % m["duration_s"], len(m["channels"]), "channels")

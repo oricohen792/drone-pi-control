@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""End-to-end test of drone-pi against ArduPilot SITL (run inside WSL/Linux).
+
+Starts arducopter SITL (no GPS, optical flow), starts server.py against it,
+then plays the pilot: arms, flips the mode switch to GUIDED via RC override,
+and drives the server's HTTP API like the phone page does.
+
+  python3 test/sitl_test.py --arducopter ~/ardupilot/build/sitl/bin/arducopter
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+
+from pymavlink import mavutil
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+PORT = 8099
+results = []
+
+
+def check(name, cond, detail=""):
+    results.append((name, bool(cond)))
+    print(("PASS " if cond else "FAIL ") + name + ("  " + detail if detail else ""), flush=True)
+
+
+def api(path, data=None):
+    req = urllib.request.Request("http://127.0.0.1:%d%s" % (PORT, path),
+                                 data=json.dumps(data).encode() if data is not None else None,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return json.loads(r.read())
+
+
+def state():
+    return api("/api/state")
+
+
+def wait(pred, timeout, every=0.3):
+    end = time.time() + timeout
+    while time.time() < end:
+        s = state()
+        if pred(s):
+            return s
+        time.sleep(every)
+    return state()
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--arducopter", default=os.path.expanduser("~/ardupilot/build/sitl/bin/arducopter"))
+    p.add_argument("--defaults", default=os.path.expanduser("~/ardupilot/Tools/autotest/default_params/copter.parm"))
+    args = p.parse_args()
+
+    work = tempfile.mkdtemp(prefix="dronepi-sitl-")
+    procs = []
+    try:
+        sitl = subprocess.Popen(
+            [args.arducopter, "--model", "+", "--speedup", "1", "--wipe",
+             "--defaults", args.defaults + "," + os.path.join(HERE, "sitl.parm"),
+             "--home", "32.0,34.8,10,0", "--sim-address", "127.0.0.1"],
+            cwd=work, stdout=open(os.path.join(work, "sitl.log"), "w"), stderr=subprocess.STDOUT)
+        procs.append(sitl)
+        time.sleep(4)
+
+        # the "pilot": a second MAVLink link (SERIAL0, tcp 5760) that arms and moves the RC switch
+        pilot = mavutil.mavlink_connection("tcp:127.0.0.1:5760", source_system=255)  # SYSID_MYGCS, so RC override is accepted
+        pilot.wait_heartbeat(timeout=30)
+
+        srv = subprocess.Popen(
+            [sys.executable, os.path.join(ROOT, "dronepi", "server.py"),
+             "--device", "tcp:127.0.0.1:5762", "--port", str(PORT), "--restart-cmd", "",
+             "--log", os.path.join(work, "server.log"), "--enable-flight",
+             "--flights-dir", os.path.join(work, "flights"), "--upload-url", ""],
+            stdout=open(os.path.join(work, "server.out"), "w"), stderr=subprocess.STDOUT)
+        procs.append(srv)
+
+        # the "remote": transmits continuously like a real one (SITL drops an override after 3 s)
+        sticks = {"mode": 1100, "thr": 1000, "arm": False}
+        stop_rc = threading.Event()
+
+        def remote():  # the only thread that touches the pilot link
+            while not stop_rc.is_set():
+                while True:
+                    x = pilot.recv_match(blocking=False)  # drain, or SITL stalls this port
+                    if x is None:
+                        break
+                    if x.get_type() in ("COMMAND_ACK", "STATUSTEXT"):
+                        print("   pilot link:", x.get_type(), getattr(x, "text", None) or (x.command, x.result), flush=True)
+                if sticks["arm"]:
+                    sticks["arm"] = False
+                    pilot.mav.command_long_send(pilot.target_system, pilot.target_component,
+                                                mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 1, 0, 0, 0, 0, 0, 0)
+                pilot.mav.rc_channels_override_send(pilot.target_system, pilot.target_component,
+                                                    1500, 1500, sticks["thr"], 1500, sticks["mode"], 0, 0, 0)
+                time.sleep(0.1)
+        threading.Thread(target=remote, daemon=True).start()
+        procs.append(stop_rc)
+
+        def rc(mode_pwm, throttle=1000):
+            # ch3 throttle, ch5 mode switch (1100 -> ALT_HOLD, 1800 -> GUIDED)
+            sticks["mode"], sticks["thr"] = mode_pwm, throttle
+
+        time.sleep(3)
+        s = wait(lambda s: s["checks"][1]["ok"], 30)
+        check("stage0: server sees FC heartbeat", s["checks"][1]["ok"])
+        check("stage0: mode reported", s["mode"] is not None, str(s["mode"]))
+        s = wait(lambda s: all(c["ok"] for c in s["checks"] if c["id"] in ("baro", "range", "flow", "battery")), 30)
+        for c in s["checks"]:
+            print("   check %-8s %-5s %s" % (c["id"], c["ok"], c["text"]))
+        check("stage0: baro/range/flow/battery readable",
+              all(c["ok"] for c in s["checks"] if c["id"] in ("baro", "range", "flow", "battery")))
+
+        # switch on manual (ALT_HOLD): flight commands must be refused
+        for _ in range(10):
+            rc(1100); time.sleep(0.2)
+        s = wait(lambda s: s["mode"] == "ALT_HOLD", 10)
+        r = api("/api/cmd", {"cmd": "up"})
+        check("refuse commands when switch is not on GUIDED", s["mode"] == "ALT_HOLD" and not r["ok"], r["msg"])
+        r = api("/api/cmd", {"cmd": "takeoff"})
+        check("takeoff refused on the ground (no flow position yet)", not r["ok"], r["msg"])
+
+        # the pilot arms and takes off by hand in ALT_HOLD (the Pi never arms)
+        for _ in range(8):  # SITL refuses for the first seconds ("Accels inconsistent")
+            sticks["arm"] = True
+            s = wait(lambda s: s["armed"], 4)
+            if s["armed"]:
+                break
+        check("pilot armed (ALT_HOLD)", s["armed"])
+        end = time.time() + 20
+        while time.time() < end:
+            rc(1100, 1750); time.sleep(0.2)
+            a = state()["alt"]
+            if a is not None and a > 1.2:
+                break
+        for _ in range(10):
+            rc(1100, 1500); time.sleep(0.2)
+        s = state()
+        check("pilot climbed by hand", s["alt"] and s["alt"] > 1.0, "alt=%s" % s["alt"])
+
+        # in the air, flow gives the EKF a position
+        s = wait(lambda s: s["checks"][6]["ok"], 30)
+        check("EKF has position from optical flow in the air", s["checks"][6]["ok"], s["checks"][6]["text"])
+
+        # pilot flips the switch to GUIDED: the Pi is now in control
+        for _ in range(10):
+            rc(1800, 1500); time.sleep(0.2)
+        s = wait(lambda s: s["mode"] == "GUIDED", 10)
+        check("mode GUIDED after switch", s["mode"] == "GUIDED" and s["can_fly"], "; ".join(s["why_not"]))
+        r = api("/api/cmd", {"cmd": "takeoff"})
+        check("takeoff refused while already flying", not r["ok"], r["msg"])
+        time.sleep(3)
+
+        for cmd, idx, sign in (("right", 1, +1), ("forward", 0, +1)):
+            before = state()["pos"]
+            r = api("/api/cmd", {"cmd": cmd})
+            time.sleep(6)
+            after = state()["pos"]
+            moved = (after[idx] - before[idx]) * sign
+            # yaw 0 at home: forward = +x (north), right = +y (east)
+            check("%s moves ~0.5 m" % cmd, r["ok"] and 0.3 < moved < 0.8,
+                  "moved %.2f m (%s -> %s)" % (moved, before, after))
+
+        a0 = state()["alt"]
+        r = api("/api/cmd", {"cmd": "up"})
+        time.sleep(5)
+        a1 = state()["alt"]
+        check("up climbs ~0.5 m", r["ok"] and 0.3 < a1 - a0 < 0.8, "%.2f -> %.2f" % (a0, a1))
+
+        refused, lowest = None, None
+        for _ in range(8):  # step down until the min-altitude guard refuses
+            r = api("/api/cmd", {"cmd": "down"})
+            if not r["ok"]:
+                refused = r
+                break
+            time.sleep(5)
+            lowest = state()["alt"]
+        check("down refused below min alt (0.5 m)", refused is not None and "מינימלי" in refused["msg"]
+              and (lowest is None or lowest >= 0.45), "lowest %.2f m · %s" % (lowest or -1, refused and refused["msg"]))
+        r = api("/api/cmd", {"cmd": "up"}); time.sleep(5)
+
+        # phone disconnect: stop polling for 3 s while moving -> one hold, no landing
+        r = api("/api/cmd", {"cmd": "forward"})
+        time.sleep(3)  # nothing polls the server now
+        s = state()
+        check("phone disconnect -> one hold, still GUIDED and flying",
+              s["mode"] == "GUIDED" and s["alt"] > 0.4 and any("נשלחה פקודת עצירה" in e for e in s["events"]),
+              s["events"][-2] if len(s["events"]) > 1 else "")
+
+        # pilot takes back control with the switch: Pi commands refused at once
+        for _ in range(5):
+            rc(1100, 1500); time.sleep(0.2)
+        s = wait(lambda s: s["mode"] == "ALT_HOLD", 5)
+        r = api("/api/cmd", {"cmd": "right"})
+        check("switch back to manual -> Pi refused", s["mode"] == "ALT_HOLD" and not r["ok"], r["msg"])
+
+        for _ in range(5):
+            rc(1800); time.sleep(0.2)
+        wait(lambda s: s["mode"] == "GUIDED", 5)
+        r = api("/api/cmd", {"cmd": "land"})
+        s = wait(lambda s: not s["armed"] or (s["alt"] is not None and s["alt"] < 0.1), 40)
+        check("land", r["ok"] and (s["alt"] is None or s["alt"] < 0.2), "alt=%s mode=%s" % (s["alt"], s["mode"]))
+
+        # black box: the flight was recorded and converts for the flights player
+        s = wait(lambda s: not s["armed"], 20)
+        time.sleep(14)  # recording closes 10 s after disarm
+        fdir = os.path.join(work, "flights")
+        tlogs = sorted(f for f in os.listdir(fdir) if f.endswith(".tlog")) if os.path.isdir(fdir) else []
+        check("black box: one .tlog recorded", len(tlogs) == 1, str(tlogs))
+        if tlogs:
+            sys.path.insert(0, os.path.join(ROOT, "dronepi"))
+            import flightlog
+            out = os.path.join(work, "converted")
+            meta = flightlog.convert(os.path.join(fdir, tlogs[0]), out)
+            keys = {c["key"] for c in meta["channels"]}
+            ev = json.load(open(os.path.join(out, "events.json"), encoding="utf-8"))["events"]
+            check("black box converts: path, alt, range, att + Pi commands",
+                  {"pos.x", "alt", "range.down", "att.roll"} <= keys and "paths" in meta["extras"]
+                  and any(e[1].startswith("PI: ") for e in ev),
+                  "%.0f s, %d channels, %d events" % (meta["duration_s"], len(keys), len(ev)))
+    finally:
+        for pr in procs:
+            if isinstance(pr, threading.Event):
+                pr.set()
+            else:
+                pr.terminate()
+        for pr in procs:
+            if isinstance(pr, threading.Event):
+                continue
+            try:
+                pr.wait(5)
+            except Exception:
+                pr.kill()
+        print("logs in", work)
+
+    n_ok = sum(ok for _, ok in results)
+    print("\n%d/%d passed" % (n_ok, len(results)))
+    sys.exit(0 if n_ok == len(results) else 1)
+
+
+if __name__ == "__main__":
+    main()
