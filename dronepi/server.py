@@ -85,6 +85,7 @@ class Drone:
         self.version = {}     # {current, latest, behind, what, checked} from version_checker
         self.climbing = False # takeoff from height 0 in progress
         self.check_version_now = False
+        self.wifi = {}        # {active, hotspot, on_hotspot}, kept current by a watcher thread
 
     # ---------- link ----------
     def connect(self):
@@ -333,6 +334,7 @@ class Drone:
             "statustext": list(self.statustext), "events": list(self.events),
             "requests": list(self.requests),
             "version": self.version,
+            "wifi": self.wifi,
             "home": [round(self.home[0], 2), round(self.home[1], 2)] if self.home else None,
             "limits": {"step": self.cfg.step, "long_step": self.cfg.long_step, "max_alt": self.cfg.max_alt,
                        "min_alt": self.cfg.min_alt, "takeoff_alt": self.cfg.takeoff_alt},
@@ -761,6 +763,13 @@ def make_handler(drone, cfg):
                 ok, msg = drone.set_flight(data.get("on"))
                 drone.log_request("flight_on" if data.get("on") else "flight_off", ok, msg)
                 return self._send(200, {"ok": ok, "msg": msg})
+            if self.path == "/api/wifi":
+                if cfg.pi_name == "sim":
+                    return self._send(200, {"ok": False, "msg": "זו הסימולציה באינטרנט – אין כאן רשת להחליף"})
+                if drone.armed():
+                    return self._send(200, {"ok": False, "msg": "אפשר להחליף רשת רק כשהמנועים כבויים"})
+                ok, msg = wifi_switch(drone, cfg, data.get("to") == "hotspot")
+                return self._send(200, {"ok": ok, "msg": msg})
             if self.path == "/api/update":
                 if cfg.pi_name == "sim":
                     return self._send(200, {"ok": False, "msg": "זו הסימולציה באינטרנט – אין כאן מה לעדכן. הרחפן שלך: http://adrone.local (ב-Wi-Fi של המשרד)"})
@@ -841,6 +850,52 @@ def status_reporter(drone, cfg):
         time.sleep(STATUS_REPORT_S)
 
 
+def wifi_active(cfg):
+    """Name of the active Wi-Fi connection ('' if unknown). Reading needs no sudo."""
+    try:
+        r = subprocess.run(["nmcli", "-t", "-f", "NAME,TYPE", "con", "show", "--active"],
+                           capture_output=True, text=True, timeout=5)
+        for line in r.stdout.splitlines():
+            name, _, typ = line.rpartition(":")
+            if "wireless" in typ:
+                return name
+    except Exception:
+        pass
+    return ""
+
+
+def wifi_watcher(drone, cfg):
+    while True:
+        name = wifi_active(cfg)
+        drone.wifi = {"active": name, "hotspot": cfg.hotspot, "on_hotspot": bool(name) and name == cfg.hotspot}
+        time.sleep(10)
+
+
+def wifi_switch(drone, cfg, to_hotspot):
+    """Move the Pi between the office/home Wi-Fi and its own network (one radio: one at a time).
+    Runs a moment after the answer went out, because the phone loses the Pi during the switch.
+    If the office Wi-Fi is not found, NetworkManager brings the drone's own network back."""
+    cmd = ["sudo", "-n", "nmcli", "con", "up" if to_hotspot else "down", cfg.hotspot]
+    try:
+        r = subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=5)
+        if r.returncode != 0:
+            return False, "ל-Pi אין הרשאה להחליף רשת מהדף. ב-SSH: sudo nmcli con %s %s" % ("up" if to_hotspot else "down", cfg.hotspot)
+        r = subprocess.run(["nmcli", "-t", "-f", "NAME", "con", "show"], capture_output=True, text=True, timeout=5)
+        if cfg.hotspot not in r.stdout.splitlines():
+            return False, "הרשת %s לא מוגדרת על ה-Pi (מריצים שוב את install.sh)" % cfg.hotspot
+    except Exception as e:
+        return False, "לא הצלחתי לבדוק את הרשת: %s" % str(e)[:80]
+
+    def go():
+        drone.event("מחליף רשת: %s" % ("הרשת של הרחפן" if to_hotspot else "רשת המשרד"))
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=40)
+        log.info("wifi switch %s: %s %s", cmd[-2:], r.returncode, (r.stdout + r.stderr).strip()[-200:])
+    threading.Timer(1.5, go).start()
+    if to_hotspot:
+        return True, "עובר לרשת של הרחפן. בטלפון: להתחבר ל-Wi-Fi \"%s\" ולפתוח http://192.168.4.1" % cfg.hotspot
+    return True, "חוזר לרשת המשרד. בטלפון: לחזור ל-Wi-Fi של המשרד ולפתוח http://adrone.local (כחצי דקה)"
+
+
 def settings_path(cfg):
     return os.path.join(cfg.flights_dir, "settings.json")
 
@@ -876,6 +931,7 @@ def main():
                    help="GUIDED_NOGPS thrust for takeoff from height 0 (0.5 = no climb, 0.62 = gentle climb)")
     p.add_argument("--climb-rate", type=float, default=NOPOS_RATE,
                    help="climb speed of the height-0 takeoff until there is a position, m/s")
+    p.add_argument("--hotspot", default="drone-pi", help="name of the Pi's own Wi-Fi network (NetworkManager connection)")
     p.add_argument("--test-mode", action="store_true",
                    help="start read-only: the buttons are shown but send nothing")
     p.add_argument("--step", type=float, default=0.5, help="move step, m")
@@ -920,6 +976,7 @@ def main():
     threading.Thread(target=uploader, args=(drone, cfg), daemon=True).start()
     threading.Thread(target=version_checker, args=(drone, cfg), daemon=True).start()
     threading.Thread(target=status_reporter, args=(drone, cfg), daemon=True).start()
+    threading.Thread(target=wifi_watcher, args=(drone, cfg), daemon=True).start()
     srv = ThreadingHTTPServer((cfg.bind, cfg.port), make_handler(drone, cfg))
     log.info("http on :%d", cfg.port)
     srv.serve_forever()
