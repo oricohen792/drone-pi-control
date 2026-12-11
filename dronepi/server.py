@@ -23,12 +23,38 @@ import os
 import subprocess
 import threading
 import time
+import http.client
+import re
+import socket
+import ssl
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from pymavlink import mavutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class _PinnedHTTPS(http.client.HTTPSConnection):
+    """HTTPS to <name>.A-B-C-D.sslip.io straight to A.B.C.D, without asking DNS (the office
+    network's DNS answered with another server). The certificate is still checked for the name."""
+    def connect(self):
+        m = re.search(r"(\d+)-(\d+)-(\d+)-(\d+)\.sslip\.io$", self.host)
+        ip = ".".join(m.groups()) if m else self.host
+        sock = socket.create_connection((ip, self.port), self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _PinnedHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPS, req, context=self._context)
+
+
+_cloud = urllib.request.build_opener(_PinnedHandler(context=ssl.create_default_context()))
+
+
+def cloud_open(req, timeout):
+    return _cloud.open(req, timeout=timeout)
 STATIC = os.path.join(HERE, "static")
 log = logging.getLogger("dronepi")
 
@@ -680,7 +706,7 @@ def send_requests(cfg):
     try:
         req = urllib.request.Request(url, data=body, method="POST",
                                      headers={"X-Flight-Key": cfg.upload_key, "Content-Type": "application/x-ndjson"})
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with cloud_open(req, 20) as r:
             if json.loads(r.read()).get("ok"):
                 open(mark, "w").write(str(done + len(body)))
     except Exception as e:
@@ -726,7 +752,7 @@ def uploader(drone, cfg):
                 req = urllib.request.Request(cfg.upload_url + "?id=" + fid, data=body, method="POST",
                                              headers={"X-Flight-Key": cfg.upload_key,
                                                       "Content-Type": "application/gzip"})
-                with urllib.request.urlopen(req, timeout=120) as r:
+                with cloud_open(req, 120) as r:
                     res = json.loads(r.read())
                 if res.get("ok"):
                     open(src + ".uploaded", "w").write(time.strftime("%Y-%m-%d %H:%M:%S"))
@@ -864,7 +890,7 @@ def status_reporter(drone, cfg):
                                "phone": drone.phone_was_connected}).encode()
             req = urllib.request.Request(url, data=body, method="POST",
                                          headers={"X-Flight-Key": cfg.upload_key, "Content-Type": "application/json"})
-            urllib.request.urlopen(req, timeout=10).read()
+            cloud_open(req, 10).read()
             drone.cloud = {"ok": True, "at": time.strftime("%H:%M"), "msg": ""}
         except Exception as e:
             drone.cloud = {"ok": False, "at": time.strftime("%H:%M"), "msg": str(e)[:140]}
