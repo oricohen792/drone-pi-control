@@ -105,6 +105,7 @@ NOPOS_RATE = 0.1     # takeoff climb speed, m/s (Gal: 1 m in 10 s), all the way 
 NOPOS_THRUST = 0.20  # GUIDED_NOGPS thrust at the start of the ramp (0.5 = hold height, above = climb)
 NOPOS_THRUST_MAX = 0.65   # the ramp never goes above this
 MODE_GUIDED, MODE_GUIDED_NOGPS = 4, 20
+HOME_MAX_M = 8        # never fly 'home' further than this: a jumped position must not send the drone away
 ARM_GUARD_S = 10     # motors idling on the ground after ARM, waiting for the takeoff press
 STATUS_REPORT_S = 60    # how often the Pi tells the server its version (when it has internet)
 VERSION_CHECK_S = 300   # how often the Pi asks GitHub whether a newer version exists
@@ -231,6 +232,15 @@ class Drone:
             if t == "HEARTBEAT" and m.get_srcSystem() != self.target[0]:
                 continue  # ignore other GCSs / ourselves
             self.record(m)
+            if t == "LOCAL_POSITION_NED" and self.home is None and self.armed():
+                # the takeoff point: the first moment in the air with a real position. On the ground
+                # the position is garbage (11/12: it drifted 36 m while the drone stood still).
+                ds = self.get("DISTANCE_SENSOR")
+                if self._ekf_ok() and ds and ds.current_distance >= 30:
+                    self.home = (m.x, m.y)
+                    self.event("נקודת ההמראה נקבעה")
+            elif t == "STATUSTEXT" and "started relative aiding" in m.text and self.home is not None:
+                self.home = None   # the EKF restarted its position: the old point means nothing now
             if t == "PARAM_VALUE":
                 self.params[m.param_id] = round(float(m.param_value), 6)
                 self.params_dirty = True
@@ -265,7 +275,7 @@ class Drone:
             armed = bool(m.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
             if armed and not self.was_armed:
                 lp = self.get("LOCAL_POSITION_NED")
-                self.home = (lp.x, lp.y) if lp else (0.0, 0.0)
+                self.home = None   # set in the air, once the position is real (see below)
             self.was_armed = armed
             phone = self.phone_was_connected and now - self.last_phone < PHONE_TIMEOUT_S
             ground_open = phone and not self.ground_capped
@@ -726,6 +736,8 @@ class Drone:
             if not self.home or not lp:
                 return False, "נקודת ההמראה לא ידועה"
             dist = math.hypot(lp.x - self.home[0], lp.y - self.home[1])
+            if dist > HOME_MAX_M:
+                return False, "נקודת ההמראה יוצאת %.0f מ' מכאן – המיקום כנראה קפץ, לא חוזר לבד" % dist
             # fly back to the takeoff point at the current height
             mask = 0b110111111000  # use position only
             self.mav.mav.set_position_target_local_ned_send(
