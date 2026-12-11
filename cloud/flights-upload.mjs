@@ -19,7 +19,7 @@ const DIR = process.env.FLIGHTS_DIR || '/var/lib/robot-flights';
 const KEY = process.env.FLIGHT_KEY || 'drone-pi-upload';
 const MAX = 300 * 1024 * 1024;
 const REQ_DIR = process.env.REQ_DIR || '/var/lib/drone-pi-requests';
-const ID_RE = /^gal-[0-9]{8}-[0-9]{6}$/;   // only drone-pi flights; never overwrites the dataset flights
+const ID_RE = /^gal-[0-9]{8}-[0-9]{6}(-ground)?$/;   // only drone-pi flights and ground checks; never overwrites the dataset flights
 
 function buildIndex(write = true) {
   const metas = [];

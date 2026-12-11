@@ -47,6 +47,7 @@ STREAMS = {
 STALE_S = 2.5          # a sensor older than this counts as missing
 TAKEOFF_GUARD_S = 8    # motors started from the phone but not off the ground by then -> stop them
 ARM_GUARD_S = 10     # motors idling on the ground after ARM, waiting for the takeoff press
+GROUND_REC_MAX_S = 600  # a ground check recording (phone connected, motors off) stops after 10 min
 PHONE_TIMEOUT_S = 1.5  # no poll from the phone for this long = disconnected
 
 
@@ -67,7 +68,10 @@ class Drone:
         self.phone_was_connected = False
         self.last_move = 0.0
         self.tlog = None      # open black-box file while armed
-        self.disarmed_at = None
+        self.idle_at = None       # when the recording became idle (disarmed, no phone)
+        self.was_armed = False
+        self.tlog_t0, self.tlog_flew = 0.0, False
+        self.ground_capped = False
         self.home = None      # takeoff point (local x, y), set when the drone arms
         self.guard_id = 0     # newest motors-on-the-ground guard
 
@@ -133,37 +137,62 @@ class Drone:
 
     # ---------- black box ----------
     def record(self, m):
-        """Write every MAVLink message to a .tlog, one file per armed flight.
+        """Write every MAVLink message to a .tlog (the black box).
 
-        Starts when the drone arms, stops 10 s after it disarms. The .tlog
-        format (8-byte usec timestamp + raw packet) opens in Mission Planner,
-        MAVExplorer and pymavlink.
+        One file per session: it starts when the drone arms or when the phone connects
+        (a ground check: height, lidar, flow, battery – no motors needed), and stops 10 s
+        after the drone is disarmed and the phone is gone. A session that never armed is
+        saved as <time>-ground.tlog and capped at GROUND_REC_MAX_S. The .tlog format
+        (8-byte usec timestamp + raw packet) opens in Mission Planner, MAVExplorer and pymavlink.
         """
         now = time.time()
         if m.get_type() == "HEARTBEAT" and m.get_srcSystem() == self.target[0]:
             armed = bool(m.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
-            if armed:
-                self.disarmed_at = None
+            if armed and not self.was_armed:
+                lp = self.get("LOCAL_POSITION_NED")
+                self.home = (lp.x, lp.y) if lp else (0.0, 0.0)
+            self.was_armed = armed
+            phone = self.phone_was_connected and now - self.last_phone < PHONE_TIMEOUT_S
+            ground_open = phone and not self.ground_capped
+            if armed or ground_open:
+                self.idle_at = None
                 if self.tlog is None:
-                    lp = self.get("LOCAL_POSITION_NED")
-                    self.home = (lp.x, lp.y) if lp else (0.0, 0.0)
                     os.makedirs(self.cfg.flights_dir, exist_ok=True)
                     path = os.path.join(self.cfg.flights_dir,
                                         time.strftime("%Y%m%d-%H%M%S") + ".tlog")
                     self.tlog = open(path, "wb")
-                    self.event("הקלטה התחילה: " + os.path.basename(path))
+                    self.tlog_t0, self.tlog_flew = now, False
+                    self.event("הקלטה התחילה: " + os.path.basename(path)
+                               + ("" if armed else " (בדיקה על הקרקע)"))
+                if armed:
+                    self.tlog_flew = True
+                elif not self.tlog_flew and now - self.tlog_t0 > GROUND_REC_MAX_S:
+                    self.ground_capped = True   # until the phone reconnects or the drone arms
+                    self._close_tlog()
             elif self.tlog is not None:
-                if self.disarmed_at is None:
-                    self.disarmed_at = now
-                elif now - self.disarmed_at > 10:
-                    name = os.path.basename(self.tlog.name)
-                    self.tlog.close()
-                    self.tlog = None
-                    self.event("הקלטה נשמרה: " + name)
+                if self.idle_at is None:
+                    self.idle_at = now
+                elif now - self.idle_at > 10:
+                    self._close_tlog()
+            if armed:
+                self.ground_capped = False
         if self.tlog is not None:
             buf = m.get_msgbuf()
             if buf:
                 self.tlog.write(int(now * 1e6).to_bytes(8, "big") + bytes(buf))
+
+    def _close_tlog(self):
+        path = self.tlog.name
+        self.tlog.close()
+        self.tlog = None
+        if not self.tlog_flew:   # ground check only: mark it in the name
+            ground = path[:-5] + "-ground.tlog"
+            try:
+                os.rename(path, ground)
+                path = ground
+            except OSError:
+                pass
+        self.event("הקלטה נשמרה: " + os.path.basename(path))
 
     def record_command(self, text):
         """Mark Pi commands inside the flight log too (as a STATUSTEXT-like line)."""
@@ -300,6 +329,7 @@ class Drone:
         self.last_phone = time.time()
         if not self.phone_was_connected:
             self.phone_was_connected = True
+            self.ground_capped = False
             self.event("טלפון מחובר")
 
     def watchdog(self, now):

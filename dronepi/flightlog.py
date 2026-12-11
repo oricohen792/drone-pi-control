@@ -123,9 +123,12 @@ def convert(tlog, out, vehicle="Gal's drone (ArduPilot + Raspberry Pi 5)"):
     pi_cmds = sum(1 for e in events if e[1].startswith("PI: "))
     meta = {
         "id": fid,
-        "title": "Gal's drone – Pi flight %s" % (date or stamp),
-        "summary": "Real flight recorded on the drone's Raspberry Pi (drone-pi). %d Pi commands, %d events. "
-                   "Path = ArduPilot local position (optical flow)." % (pi_cmds, len(events)),
+        "title": ("Gal's drone – ground check %s" if stamp.endswith("-ground") else "Gal's drone – Pi flight %s")
+                 % (date or stamp),
+        "summary": ("Ground check on the drone's Raspberry Pi (phone connected, motors off): height, lidar, flow, "
+                    "battery. %d Pi commands, %d events." if stamp.endswith("-ground") else
+                    "Real flight recorded on the drone's Raspberry Pi (drone-pi). %d Pi commands, %d events. "
+                    "Path = ArduPilot local position (optical flow).") % (pi_cmds, len(events)),
         "source": "drone-pi black box (.tlog, MAVLink)",
         "vehicle": vehicle, "date": date,
         "video": None,

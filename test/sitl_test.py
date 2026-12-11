@@ -256,8 +256,9 @@ def main():
         s = wait(lambda s: not s["armed"], 20)
         time.sleep(14)  # recording closes 10 s after disarm
         fdir = os.path.join(work, "flights")
-        tlogs = sorted(f for f in os.listdir(fdir) if f.endswith(".tlog")) if os.path.isdir(fdir) else []
-        check("black box: one .tlog recorded", len(tlogs) == 1, str(tlogs))  # (before the phone-takeoff flight)
+        tlogs = sorted(f for f in os.listdir(fdir) if f.endswith(".tlog") and not f.endswith("-ground.tlog")) \
+            if os.path.isdir(fdir) else []
+        check("black box: one flight .tlog recorded", len(tlogs) == 1, str(tlogs))  # (before the phone-takeoff flight)
         if tlogs:
             sys.path.insert(0, os.path.join(ROOT, "dronepi"))
             import flightlog
@@ -320,6 +321,22 @@ def main():
         api("/api/cmd", {"cmd": "land"})
         s = wait(lambda s: not s["armed"], 40)
         check("land after phone takeoff", not s["armed"])
+
+        # ground check: phone connected, motors off -> a short "-ground" recording that converts
+        time.sleep(14)  # let the flight recording close
+        before = set(os.listdir(fdir))
+        t_end = time.time() + 6
+        while time.time() < t_end:
+            state(); time.sleep(0.3)
+        time.sleep(14)  # phone gone -> the recording closes 10 s later
+        new_ground = sorted(f for f in set(os.listdir(fdir)) - before if f.endswith("-ground.tlog"))
+        ok = False; info = str(new_ground)
+        if new_ground:
+            meta = flightlog.convert(os.path.join(fdir, new_ground[-1]), os.path.join(work, "ground"))
+            keys = {c["key"] for c in meta["channels"]}
+            ok = {"alt", "range.down"} <= keys and "ground check" in meta["title"]
+            info = "%s, %.0f s, %s" % (new_ground[-1], meta["duration_s"], meta["title"])
+        check("ground check recorded while the phone is connected (no motors)", ok, info)
     finally:
         for pr in procs:
             if isinstance(pr, threading.Event):
