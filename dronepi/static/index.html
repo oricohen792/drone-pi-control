@@ -27,6 +27,10 @@
   #takeoff { background:var(--ok); padding:14px 6px; font-size:21px; position:relative; overflow:hidden; user-select:none; -webkit-user-select:none; }
   #takeoff small { display:block; font-size:12px; font-weight:400; opacity:.85; }
   #takeoff .fill { position:absolute; inset:0; width:0; background:#ffffff33; pointer-events:none; }
+  #arm { background:#8a5a1f; padding:12px 6px; font-size:19px; position:relative; overflow:hidden; user-select:none; -webkit-user-select:none; }
+  #arm.on { background:#7a2e2e; }
+  #arm small { display:block; font-size:12px; font-weight:400; opacity:.85; }
+  #arm .fill { position:absolute; inset:0; width:0; background:#ffffff33; pointer-events:none; }
   #land { background:var(--warn); padding:20px 6px; font-size:21px; }
   .pad { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
   .pad button { background:var(--btn); padding:20px 4px; font-size:20px; }
@@ -55,6 +59,7 @@
   <div id="sub"></div>
   <button id="connect" onclick="toggleConnect()">התחבר</button>
 
+  <button id="arm"><span class="fill" id="afill"></span><span id="armT">התנע מנועים (ARM)</span><small id="armS">החזק 2 שניות</small></button>
   <div class="row2">
     <button id="takeoff"><span class="fill" id="tfill"></span>המראה<small>החזק 2 שניות</small></button>
     <button id="land" onclick="cmd('land')">נחיתה</button>
@@ -109,7 +114,7 @@ function setStep(isLong){
   $('stepN').classList.toggle('sel', !isLong); $('stepL').classList.toggle('sel', isLong);
 }
 function mark(c, cls){
-  const b = c === 'takeoff' ? $('takeoff') : document.querySelector('[data-c="' + c + '"]');
+  const b = (c === 'takeoff' || c === 'arm' || c === 'disarm') ? $(c === 'takeoff' ? 'takeoff' : 'arm') : document.querySelector('[data-c="' + c + '"]');
   if (!b) return;
   b.classList.remove('sent', 'ack', 'nak'); void b.offsetWidth;
   if (cls) b.classList.add(cls);
@@ -127,23 +132,33 @@ async function cmd(c){
   } catch(e){ toast('הקשר עם הרחפן לא זמין כרגע'); mark(c, 'nak'); }
 }
 document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => cmd(b.dataset.c));
-// takeoff: press and hold 2 s (it may start the motors), so it never happens by a stray tap
-(function(){
-  const b = $('takeoff'), f = $('tfill'); let t0 = 0, timer = null;
+// takeoff and ARM: press and hold 2 s (they start the motors), so they never happen by a stray tap
+function holdButton(id, fillId, what, onDone, isHold){
+  const b = $(id), f = $(fillId); let t0 = 0, timer = null;
   const stop = () => { clearInterval(timer); timer = null; f.style.width = '0'; };
   b.addEventListener('pointerdown', e => {
-    if (b.disabled) return; e.preventDefault(); t0 = Date.now();
+    if (b.disabled) return; e.preventDefault();
+    if (isHold && !isHold()) return;              // tap mode (e.g. DISARM) – handled by click
+    t0 = Date.now();
     timer = setInterval(() => {
       const p = Math.min(1, (Date.now() - t0) / 2000); f.style.width = (p * 100) + '%';
-      if (p >= 1) { stop(); cmd('takeoff'); }
+      if (p >= 1) { stop(); onDone(); }
     }, 50);
   });
   ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, () => {
-    if (timer && Date.now() - t0 < 2000) toast('להמראה – להחזיק את הכפתור 2 שניות');
+    if (timer && Date.now() - t0 < 2000) toast(what + ' – להחזיק את הכפתור 2 שניות');
     stop();
   }));
   b.addEventListener('contextmenu', e => e.preventDefault());
-})();
+}
+holdButton('takeoff', 'tfill', 'להמראה', () => cmd('takeoff'));
+// ARM: hold 2 s. Once the motors idle on the ground it becomes DISARM – one tap stops them.
+const armedOnGround = () => st && st.armed && st.landed;
+// a press that started as an ARM hold never ends as a DISARM tap (the motors may have started meanwhile)
+let armPressWasHold = false;
+$('arm').addEventListener('pointerdown', () => { armPressWasHold = !armedOnGround(); }, true);
+holdButton('arm', 'afill', 'להתנעת המנועים', () => cmd('arm'), () => !armedOnGround());
+$('arm').addEventListener('click', () => { if (!armPressWasHold && !$('arm').disabled && armedOnGround()) cmd('disarm'); });
 async function update(){
   if (!confirm('לעדכן את התוכנה? (הרחפן צריך אינטרנט)')) return;
   try { const r = await fetch('/api/update',{method:'POST'}); const j = await r.json(); toast((j.ok?'✓ ':'ℹ️ ')+j.msg); }
@@ -164,6 +179,11 @@ function render(){
   document.querySelectorAll('[data-c]').forEach(b => b.disabled = !canFly && b.dataset.c !== 'stop');
   document.querySelector('[data-c="stop"]').disabled = !(fcOk && st.in_guided);
   $('takeoff').disabled = !(canFly || (fcOk && st.can_takeoff)); $('land').disabled = !canFly;
+  const idle = fcOk && st.armed && st.landed;
+  $('arm').classList.toggle('on', !!idle);
+  $('armT').textContent = idle ? 'כבה מנועים (DISARM)' : 'התנע מנועים (ARM)';
+  $('armS').textContent = idle ? 'לחיצה אחת' : 'החזק 2 שניות';
+  $('arm').disabled = !(fcOk && st.can_takeoff && (idle || !st.armed));
   $('alt').textContent = 'גובה ' + (fcOk && st.alt!=null ? st.alt.toFixed(1)+" מ'" : '—');
   if (st && st.limits) {
     $('stepN').textContent = st.limits.step + " מ'"; $('stepL').textContent = st.limits.long_step + " מ'";
@@ -174,7 +194,7 @@ function render(){
   const key = R.length ? R[0].t + ':' + R.length : '';
   if (key !== render.lastKey) {
     render.lastKey = key;
-    const he = {yaw_left:'סיבוב שמאלה', yaw_right:'סיבוב ימינה', takeoff:'המראה', land:'נחיתה', forward:'קדימה', back:'אחורה', left:'שמאלה', right:'ימינה', up:'למעלה', down:'למטה', stop:'ריחוף', home:'חזרה לנקודת ההמראה'};
+    const he = {yaw_left:'סיבוב שמאלה', yaw_right:'סיבוב ימינה', takeoff:'המראה', arm:'התנעת מנועים', disarm:'כיבוי מנועים', land:'נחיתה', forward:'קדימה', back:'אחורה', left:'שמאלה', right:'ימינה', up:'למעלה', down:'למטה', stop:'ריחוף', home:'חזרה לנקודת ההמראה'};
     const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
     $('log').innerHTML = R.length ? R.map(r => `<div class="r"><span class="t">${r.time}</span><span class="${r.ok?'ok':'no'}">${r.ok?'✓':'·'}</span><span><b>${he[r.cmd]||esc(r.cmd)}</b> – ${esc(r.msg)}</span></div>`).join('')
                                   : '<div class="empty">עוד לא נשלחו בקשות</div>';

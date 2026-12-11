@@ -46,6 +46,7 @@ STREAMS = {
 
 STALE_S = 2.5          # a sensor older than this counts as missing
 TAKEOFF_GUARD_S = 8    # motors started from the phone but not off the ground by then -> stop them
+ARM_GUARD_S = 10     # motors idling on the ground after ARM, waiting for the takeoff press
 PHONE_TIMEOUT_S = 1.5  # no poll from the phone for this long = disconnected
 
 
@@ -68,6 +69,7 @@ class Drone:
         self.tlog = None      # open black-box file while armed
         self.disarmed_at = None
         self.home = None      # takeoff point (local x, y), set when the drone arms
+        self.guard_id = 0     # newest motors-on-the-ground guard
 
     # ---------- link ----------
     def connect(self):
@@ -336,22 +338,30 @@ class Drone:
         said = " ".join(t[9:] for t in list(self.statustext)[len(self.statustext) - new:]) if new else ""
         if "Position" in said or "position" in said:
             return False, "לרחפן עוד אין מיקום על הקרקע – ההמראה הפעם מהשלט"
-        return False, "הבקר לא הסכים להמריא" + (" (%s)" % said[:60] if said else "")
+        if "Throttle" in said:
+            return False, "הבקר מתניע רק כשסטיק הגז בשלט למטה עד הסוף – הורד אותו ונסה שוב"
+        return False, "הבקר לא הסכים להתניע את המנועים" + (" (%s)" % said[:60] if said else "")
 
-    def _takeoff_guard(self):
+    def _stop_motors(self):
+        self.mav.mav.command_long_send(
+            self.target[0], self.target[1],
+            mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 0, 0, 0, 0, 0, 0, 0)
+
+    def _takeoff_guard(self, secs=TAKEOFF_GUARD_S):
         """Motors started from the phone: if the drone has not left the ground within
-        TAKEOFF_GUARD_S, stop the motors (nobody wants props spinning on the ground)."""
-        end = time.time() + TAKEOFF_GUARD_S
+        secs, stop the motors (nobody wants props spinning on the ground).
+        A newer guard (e.g. takeoff after ARM) replaces an older one."""
+        self.guard_id += 1
+        my = self.guard_id
+        end = time.time() + secs
         while time.time() < end:
             time.sleep(0.2)
             alt = self.rel_alt()
-            if not self.armed() or (alt is not None and alt > 0.3):
+            if my != self.guard_id or not self.armed() or (alt is not None and alt > 0.3):
                 return
-        if self.armed() and self.mode() == "GUIDED":
-            self.mav.mav.command_long_send(
-                self.target[0], self.target[1],
-                mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 0, 0, 0, 0, 0, 0, 0)
-            self.event("ההמראה לא התחילה תוך %d שניות – המנועים כובו" % TAKEOFF_GUARD_S)
+        if self.armed() and self.mode() == "GUIDED" and self.landed():
+            self._stop_motors()
+            self.event("לא הייתה המראה תוך %d שניות – המנועים כובו" % secs)
 
     def command(self, cmd, step=None):
         """Returns (ok, message). Refuses anything unsafe.
@@ -365,26 +375,43 @@ class Drone:
             self._hold()
             self.event("ריחוף במקום")
             return True, "מרחף במקום"
-        if not st["can_fly"] and not (cmd == "takeoff" and st["can_takeoff"]):
+        if not st["can_fly"] and not (cmd in ("takeoff", "arm", "disarm") and st["can_takeoff"]):
             return False, st["why_not"][0]
+        if cmd == "arm":
+            # start the motors on the ground (they idle slowly); takeoff is the next press
+            if not st["landed"]:
+                return False, "הרחפן כבר באוויר 🙂"
+            if st["armed"]:
+                return True, "המנועים כבר מסתובבים"
+            ok, why = self._start_motors()
+            if not ok:
+                return False, why.replace("ההמראה הפעם מהשלט", "ההתנעה הפעם מהשלט")
+            threading.Thread(target=self._takeoff_guard, args=(ARM_GUARD_S,), daemon=True).start()
+            return True, "המנועים מסתובבים – עכשיו המראה (תוך %d שניות)" % ARM_GUARD_S
+        if cmd == "disarm":
+            if not st["armed"]:
+                return True, "המנועים כבר כבויים"
+            if not st["landed"]:
+                return False, "הרחפן באוויר – כדי לרדת, לחץ נחיתה"
+            self.guard_id += 1
+            self._stop_motors()
+            self.event("המנועים כובו מהטלפון")
+            return True, "המנועים כובו"
         if cmd == "takeoff":
             if not st["landed"]:
                 return False, "הרחפן כבר באוויר 🙂"
-            started_here = False
             if not st["armed"]:
                 # from the ground: the Pi starts the motors itself (the switch is already on Pi,
                 # so the pilot chose this; switching back to the remote takes over at any moment)
                 ok, why = self._start_motors()
                 if not ok:
                     return False, why
-                started_here = True
             self.mav.mav.command_long_send(
                 self.target[0], self.target[1],
                 mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0,
                 0, 0, 0, 0, 0, 0, self.cfg.takeoff_alt)
             self.event("המראה ל-%.1f מ'" % self.cfg.takeoff_alt)
-            if started_here:
-                threading.Thread(target=self._takeoff_guard, daemon=True).start()
+            threading.Thread(target=self._takeoff_guard, daemon=True).start()
             return True, "ממריא ל-%.1f מ'" % self.cfg.takeoff_alt
         if cmd == "land":
             self.mav.mav.command_long_send(

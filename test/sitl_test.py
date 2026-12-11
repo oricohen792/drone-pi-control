@@ -278,6 +278,40 @@ def main():
         for _ in range(5):
             rc(1800, 1000); time.sleep(0.2)
         s = wait(lambda s: s["mode"] == "GUIDED", 10)
+
+        # ARM button: motors on, then DISARM (one tap) turns them off
+        r = api("/api/cmd", {"cmd": "arm"})
+        s = wait(lambda s: s["armed"], 5)
+        check("ARM from the phone: motors start on the ground", r["ok"] and s["armed"] and s["landed"], r["msg"])
+        r = api("/api/cmd", {"cmd": "disarm"})
+        s = wait(lambda s: not s["armed"], 5)
+        check("DISARM from the phone: motors stop", r["ok"] and not s["armed"], r["msg"])
+        # ARM and no takeoff: the motors do not keep running on the ground
+        r = api("/api/cmd", {"cmd": "arm"})
+        t0 = time.time()
+        s = wait(lambda s: not s["armed"], 25)
+        check("ARM without takeoff: motors stop by themselves", r["ok"] and not s["armed"],
+              "stopped after %.0f s" % (time.time() - t0))
+        # ARM, then takeoff (Gal's order)
+        r = api("/api/cmd", {"cmd": "arm"})
+        s = wait(lambda s: s["armed"], 5)
+        time.sleep(3)
+        r2 = api("/api/cmd", {"cmd": "takeoff"})
+        s = wait(lambda s: s["alt"] is not None and s["alt"] > 0.7, 20)
+        check("ARM then takeoff: climbs to ~1 m", r["ok"] and r2["ok"] and s["armed"] and 0.7 < s["alt"] < 1.4,
+              "%s / %s, alt=%s" % (r["msg"], r2["msg"], s["alt"]))
+        r = api("/api/cmd", {"cmd": "disarm"})
+        check("DISARM refused in the air", not r["ok"] and s["armed"], r["msg"])
+        api("/api/cmd", {"cmd": "land"})
+        s = wait(lambda s: not s["armed"], 40)
+        check("land after ARM+takeoff", not s["armed"])
+        for _ in range(5):
+            rc(1100, 1000); time.sleep(0.2)
+        for _ in range(5):
+            rc(1800, 1000); time.sleep(0.2)
+        s = wait(lambda s: s["mode"] == "GUIDED", 10)
+
+        # takeoff in one press (the motors start by themselves)
         r = api("/api/cmd", {"cmd": "takeoff"})
         print("   phone takeoff from the ground:", r)
         s = wait(lambda s: s["alt"] is not None and s["alt"] > 0.7, 20)

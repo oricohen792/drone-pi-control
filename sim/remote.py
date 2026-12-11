@@ -67,6 +67,8 @@ def link_loop():
                     R["roll"] = R["pitch"] = R["yawst"] = 1500
                     if R["armed"] and not R["busy"] and R["mode_pwm"] < 1500:
                         R["thr"] = 1500
+                if not R["armed"] and not R["busy"]:
+                    R["thr"] = 1000  # motors off on the ground: the pilot's throttle stick rests at the bottom
                 m.mav.rc_channels_override_send(1, 1, R["roll"], R["pitch"], R["thr"], R["yawst"], R["mode_pwm"], 0, 0, 0)
                 time.sleep(0.1)
         except Exception as e:
