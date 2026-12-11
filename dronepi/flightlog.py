@@ -110,7 +110,18 @@ def convert(tlog, out, vehicle="Gal's drone (ArduPilot + Raspberry Pi 5)"):
                 events.append([round(t, 3), "mode " + mode])
                 last_mode = mode
         elif typ == "STATUSTEXT":
-            txt = m.text if isinstance(m.text, str) else m.text.decode("utf-8", "replace")
+            # read the text bytes from the raw packet: pymavlink decodes char[50] as ASCII and loses
+            # the Hebrew (UTF-8) that the Pi writes; a cut last character is dropped
+            txt = None
+            try:
+                buf = bytes(m.get_msgbuf())
+                hdr = 10 if buf[0] == 0xFD else 6
+                payload = buf[hdr:hdr + buf[1]]           # buf[1] = payload length (zeros trimmed in v2)
+                txt = payload[1:51].split(b"\0", 1)[0].decode("utf-8", "ignore")
+            except Exception:
+                pass
+            if not txt:
+                txt = m.text if isinstance(m.text, str) else m.text.decode("utf-8", "replace")
             events.append([round(t, 3), txt.rstrip("\x00")])
 
     if t0 is None:
