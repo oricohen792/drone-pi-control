@@ -57,6 +57,21 @@ if (process.argv.includes('--print-index')) {
 
 function json(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); }
 
+// Latest commit of the phone-remote repo, read from git's own HTTP endpoint (the GitHub API allows only
+// 60 calls an hour per address, and a page that polls every minute uses them up). Cached for a minute.
+const REPO_REFS = 'https://github.com/oricohen792/drone-pi-control/info/refs?service=git-upload-pack';
+let latestCache = { t: 0, sha: null };
+async function latestNow() {
+  if (Date.now() - latestCache.t < 60000) return latestCache.sha;
+  latestCache.t = Date.now();
+  try {
+    const r = await fetch(REPO_REFS, { signal: AbortSignal.timeout(5000) });
+    const m = /([0-9a-f]{40}) refs\/heads\/main/.exec(await r.text());
+    if (m) latestCache.sha = m[1].slice(0, 7);
+  } catch {}
+  return latestCache.sha;
+}
+
 http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   if (u.pathname === '/api/flights/health') return json(res, 200, { ok: true });
@@ -89,8 +104,10 @@ http.createServer((req, res) => {
     const f = path.join(REQ_DIR, pi + '.status.json');
     if (req.method === 'GET') {
       res.setHeader('Access-Control-Allow-Origin', '*');
-      if (!fs.existsSync(f)) return json(res, 200, { pi, seen: null });
-      try { return json(res, 200, JSON.parse(fs.readFileSync(f, 'utf8'))); } catch { return json(res, 200, { pi, seen: null }); }
+      if (!fs.existsSync(f)) return latestNow().then(l => json(res, 200, { pi, seen: null, latest_now: l }));
+      let st; try { st = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return json(res, 200, { pi, seen: null }); }
+      // "latest" in the file is what the Pi saw when it last reported; latest_now is GitHub right now
+      return latestNow().then(l => json(res, 200, { ...st, latest_now: l }));
     }
     if (req.method !== 'POST') return json(res, 405, { ok: false });
     if (req.headers['x-flight-key'] !== KEY) return json(res, 403, { ok: false, error: 'key' });

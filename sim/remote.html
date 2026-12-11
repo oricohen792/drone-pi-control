@@ -267,8 +267,7 @@ poll();
   async function load(){
     let st = {}, gh = null;
     try { st = await (await fetch('https://robot.16-76-185-174.sslip.io/api/flights/status?pi=gal', {cache:'no-store'})).json(); } catch(e){}
-    try { gh = await (await fetch('https://api.github.com/repos/oricohen792/drone-pi-control/commits/main')).json(); } catch(e){}
-    const latest = gh && gh.sha ? gh.sha.slice(0, 7) : (st.latest || null);
+    const latest = st.latest_now || st.latest || null;   // latest_now: the server reads GitHub itself, every minute
     if (!st.seen || !st.version) {
       el.className = 'galver wait';
       el.textContent = '📱 השלט אצל גל: עוד לא דיווח גרסה (מדווח אחרי "עדכון תוכנה" ראשון, כשיש ל-Pi אינטרנט)' + (latest ? ' · אחרונה בגיטהאב: ' + latest : '');
