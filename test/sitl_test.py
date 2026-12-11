@@ -78,7 +78,7 @@ def main():
         srv = subprocess.Popen(
             [sys.executable, os.path.join(ROOT, "dronepi", "server.py"),
              "--device", "tcp:127.0.0.1:5762", "--port", str(PORT), "--restart-cmd", "",
-             "--log", os.path.join(work, "server.log"), "--enable-flight",
+             "--log", os.path.join(work, "server.log"), "--enable-flight", "--nopos-thrust", "0.62",
              "--flights-dir", os.path.join(work, "flights"), "--upload-url", ""],
             stdout=open(os.path.join(work, "server.out"), "w"), stderr=subprocess.STDOUT)
         procs.append(srv)

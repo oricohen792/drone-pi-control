@@ -48,7 +48,7 @@ STREAMS = {
 STALE_S = 2.5          # a sensor older than this counts as missing
 TAKEOFF_GUARD_S = 8    # motors started from the phone but not off the ground by then -> stop them
 NOPOS_CLIMB_S = 10   # takeoff without a ground position: climb at most this long waiting for one
-NOPOS_THRUST = 0.62  # GUIDED_NOGPS thrust (0.5 = hold height, above = gentle climb)
+NOPOS_THRUST = 0.20  # first real test: 20% (below 0.5 the drone does not climb). 0.5 = hold height, 0.62 = gentle climb
 MODE_GUIDED, MODE_GUIDED_NOGPS = 4, 20
 ARM_GUARD_S = 10     # motors idling on the ground after ARM, waiting for the takeoff press
 STATUS_REPORT_S = 60    # how often the Pi tells the server its version (when it has internet)
@@ -450,7 +450,7 @@ class Drone:
                             self._offset(0, 0, -(self.cfg.takeoff_alt - rng))
                         return
                 self.mav.mav.set_attitude_target_send(
-                    0, self.target[0], self.target[1], mask, q, 0, 0, 0, NOPOS_THRUST)
+                    0, self.target[0], self.target[1], mask, q, 0, 0, 0, self.cfg.nopos_thrust)
                 time.sleep(0.1)
             # no position: come down
             self.mav.mav.command_long_send(self.target[0], self.target[1],
@@ -540,6 +540,8 @@ class Drone:
                 self.guard_id += 1                # the climb replaces the ARM guard
                 threading.Thread(target=self._climb_to_position, daemon=True).start()
                 self.event("המראה מגובה 0 (בלי מיקום) – מטפס עד שיש מיקום")
+                if self.cfg.nopos_thrust <= 0.5:
+                    return True, "בדיקת המראה ב-%d%% גז – המנועים מסתובבים 10 שניות בלי להתרומם, ואז כיבוי" % round(self.cfg.nopos_thrust * 100)
                 return True, "ממריא – עולה לאט עד שיש מיקום ואז מרחף"
             if not st["armed"]:
                 # from the ground: the Pi starts the motors itself (the switch is already on Pi,
@@ -842,6 +844,8 @@ def main():
     p.add_argument("--bind", default="0.0.0.0", help="address to listen on (127.0.0.1 behind a proxy)")
     p.add_argument("--enable-flight", action="store_true",
                    help="(default now) flight commands on; the switch on the remote decides who controls")
+    p.add_argument("--nopos-thrust", type=float, default=NOPOS_THRUST,
+                   help="GUIDED_NOGPS thrust for takeoff from height 0 (0.5 = no climb, 0.62 = gentle climb)")
     p.add_argument("--test-mode", action="store_true",
                    help="start read-only: the buttons are shown but send nothing")
     p.add_argument("--step", type=float, default=0.5, help="move step, m")
