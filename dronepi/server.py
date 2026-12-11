@@ -798,6 +798,10 @@ def make_handler(drone, cfg):
                     return self._send(200, {"ok": False, "msg": "העדכון לא הצליח להגיע לגיטהאב תוך דקה – בדוק שיש ל-Pi אינטרנט"})
                 except Exception as e:
                     return self._send(200, {"ok": False, "msg": "העדכון נכשל: %s" % str(e)[:200]})
+                try:
+                    os.sync()   # the new files must be on the SD card before anyone cuts the power
+                except Exception:
+                    pass
                 out = (r.stdout + r.stderr).strip()[-400:]
                 if r.returncode == 0 and cfg.restart_cmd:
                     threading.Timer(1, lambda: os.system(cfg.restart_cmd)).start()
