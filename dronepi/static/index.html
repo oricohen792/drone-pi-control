@@ -31,7 +31,7 @@
   #arm.on { background:#7a2e2e; }
   #arm small { display:block; font-size:12px; font-weight:400; opacity:.85; }
   #arm .fill { position:absolute; inset:0; width:0; background:#ffffff33; pointer-events:none; }
-  #flightMode { background:none; color:var(--mute); font-weight:400; font-size:14px; text-decoration:underline; display:none; }
+  #flightMode { background:none; color:var(--mute); font-weight:400; font-size:14px; text-decoration:underline; }
   #land { background:var(--warn); padding:20px 6px; font-size:21px; }
   .pad { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
   .pad button { background:var(--btn); padding:20px 4px; font-size:20px; }
@@ -198,11 +198,10 @@ function render(){
   $('arm').classList.toggle('on', !!idle);
   $('armT').textContent = idle ? 'כבה מנועים (DISARM)' : 'התנע מנועים (ARM)';
   $('armS').textContent = idle ? 'לחיצה אחת' : 'החזק 2 שניות';
-  $('flightMode').style.display = fcOk ? 'block' : 'none';
-  if (fcOk) {
-    $('flightMode').textContent = st.flight_enabled ? 'נעילה למצב בדיקה (הכפתורים מוצגים בלבד)' : 'ביטול מצב בדיקה – חזרה לשליטה מהטלפון';
-    $('flightMode').disabled = !!(st.flight_enabled && st.armed);
-  }
+  // always shown at the bottom; usable once connected (and not while the motors run)
+  const locked = fcOk && !st.flight_enabled;
+  $('flightMode').textContent = locked ? 'ביטול מצב בדיקה – חזרה לשליטה מהטלפון' : 'נעילה למצב בדיקה (הכפתורים מוצגים בלבד)';
+  $('flightMode').disabled = !fcOk || !!(st.flight_enabled && st.armed);
   $('arm').disabled = !(fcOk && st.can_takeoff && (idle || !st.armed));
   $('alt').textContent = 'גובה ' + (fcOk && st.alt!=null ? st.alt.toFixed(1)+" מ'" : '—');
   if (st && st.limits) {
