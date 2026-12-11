@@ -32,6 +32,8 @@
   #arm small { display:block; font-size:12px; font-weight:400; opacity:.85; }
   #arm .fill { position:absolute; inset:0; width:0; background:#ffffff33; pointer-events:none; }
   #flightMode { background:none; color:var(--mute); font-weight:400; font-size:14px; text-decoration:underline; }
+  #simBar { background:#7a2e9e; color:#fff; border-radius:10px; padding:10px 12px; font-size:15px; text-align:center; display:none; }
+  #simBar a { color:#fff; font-weight:700; }
   #newVer { background:#f0b429; color:#1a1a1a; padding:14px 8px; font-size:19px; display:none; }
   #newVer small { display:block; font-size:13px; font-weight:400; margin-top:3px; }
   #verInfo { color:var(--mute); font-size:12px; text-align:center; }
@@ -59,6 +61,7 @@
 </head>
 <body>
 <main>
+  <div id="simBar">🧪 זו הסימולציה באינטרנט – לא הרחפן האמיתי.<br>הרחפן של גל: <a href="http://adrone.local">http://adrone.local</a> (ב-Wi-Fi של המשרד)</div>
   <div id="status"><span id="dot"></span><span id="state">לא מחובר</span></div>
   <div id="sub"></div>
   <button id="newVer" onclick="update()">⬆ יש גרסה חדשה לשלט – לחץ כאן לעדכון<small id="newVerWhat"></small></button>
@@ -213,6 +216,7 @@ function render(){
   const locked = fcOk && !st.flight_enabled;
   $('flightMode').textContent = locked ? 'ביטול מצב בדיקה – חזרה לשליטה מהטלפון' : 'נעילה למצב בדיקה (הכפתורים מוצגים בלבד)';
   $('flightMode').disabled = !fcOk || !!(st.flight_enabled && st.armed);
+  $('simBar').style.display = (st && st.sim) || /sslip\.io$/.test(location.hostname) ? 'block' : 'none';
   // newer version on GitHub? (the Pi checks every few minutes; "עדכון תוכנה" brings it)
   const v = (st && st.version) || {};
   const behind = linkOk && v.behind > 0;

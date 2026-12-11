@@ -315,6 +315,7 @@ class Drone:
             "mode": mode, "armed": self.armed(), "landed": self.landed(),
             "in_guided": in_guided, "can_fly": can_fly, "can_takeoff": can_takeoff, "why_not": why,
             "flight_enabled": self.cfg.enable_flight,
+            "sim": self.cfg.pi_name == "sim",
             "alt": self.rel_alt(),
             "pos": [round(lp.x, 2), round(lp.y, 2), round(-lp.z, 2)] if lp else None,
             "att": [round(math.degrees(att.roll), 1), round(math.degrees(att.pitch), 1),
@@ -648,6 +649,8 @@ def make_handler(drone, cfg):
                 drone.log_request("flight_on" if data.get("on") else "flight_off", ok, msg)
                 return self._send(200, {"ok": ok, "msg": msg})
             if self.path == "/api/update":
+                if cfg.pi_name == "sim":
+                    return self._send(200, {"ok": False, "msg": "זו הסימולציה באינטרנט – אין כאן מה לעדכן. הרחפן שלך: http://adrone.local (ב-Wi-Fi של המשרד)"})
                 if drone.armed():
                     return self._send(200, {"ok": False, "msg": "אפשר לעדכן אחרי הנחיתה"})
                 try:
