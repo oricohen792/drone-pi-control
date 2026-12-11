@@ -47,6 +47,9 @@ STREAMS = {
 
 STALE_S = 2.5          # a sensor older than this counts as missing
 TAKEOFF_GUARD_S = 8    # motors started from the phone but not off the ground by then -> stop them
+NOPOS_CLIMB_S = 10   # takeoff without a ground position: climb at most this long waiting for one
+NOPOS_THRUST = 0.62  # GUIDED_NOGPS thrust (0.5 = hold height, above = gentle climb)
+MODE_GUIDED, MODE_GUIDED_NOGPS = 4, 20
 ARM_GUARD_S = 10     # motors idling on the ground after ARM, waiting for the takeoff press
 STATUS_REPORT_S = 60    # how often the Pi tells the server its version (when it has internet)
 VERSION_CHECK_S = 300   # how often the Pi asks GitHub whether a newer version exists
@@ -78,6 +81,7 @@ class Drone:
         self.home = None      # takeoff point (local x, y), set when the drone arms
         self.guard_id = 0     # newest motors-on-the-ground guard
         self.version = {}     # {current, latest, behind, what, checked} from version_checker
+        self.climbing = False # takeoff from height 0 in progress
 
     # ---------- link ----------
     def connect(self):
@@ -295,7 +299,8 @@ class Drone:
              "מחובר" if rc and rc.rssi != 0 else "אין נתון"),
         ]
         mode = self.mode()
-        in_guided = mode == "GUIDED"
+        # GUIDED_NOGPS = the Pi's own takeoff from height 0 (before the drone has a position)
+        in_guided = mode in ("GUIDED", "GUIDED_NOGPS")
         why = []
         if not self.cfg.enable_flight:
             why.append("מצב בדיקה – הכפתורים מוצגים בלבד")
@@ -304,11 +309,11 @@ class Drone:
         elif not in_guided:
             why.append("כדי לשלוט מהטלפון, העבר את המתג בשלט למצב Pi")
         if hb and not ekf_ok:
-            why.append("לרחפן עוד אין מיקום – בינתיים ההמראה מהשלט")
+            why.append("לרחפן עוד אין מיקום על הקרקע – ההמראה מהטלפון תעלה לאט עד שיהיה")
         can_fly = not why
         # takeoff from the ground: the "no position yet" note does not block it – the flight
         # controller decides when the Pi asks it to start (its refusal reason is shown)
-        no_pos = "לרחפן עוד אין מיקום – בינתיים ההמראה מהשלט"
+        no_pos = "לרחפן עוד אין מיקום על הקרקע – ההמראה מהטלפון תעלה לאט עד שיהיה"
         can_takeoff = bool(hb) and in_guided and self.cfg.enable_flight and self.landed()             and all(w == no_pos for w in why)
         return {
             "time": time.time(),
@@ -392,6 +397,68 @@ class Drone:
             return False, "הבקר מתניע רק כשסטיק הגז בשלט למטה עד הסוף – הורד אותו ונסה שוב"
         return False, "הבקר לא הסכים להתניע את המנועים" + (" (%s)" % said[:60] if said else "")
 
+    def _set_mode(self, mode_id, timeout=2.0):
+        want = {MODE_GUIDED: "GUIDED", MODE_GUIDED_NOGPS: "GUIDED_NOGPS"}[mode_id]
+        self.mav.mav.set_mode_send(self.target[0],
+                                   mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, mode_id)
+        end = time.time() + timeout
+        while time.time() < end:
+            if self.mode() == want:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def _ekf_ok(self):
+        ekf = self.get("EKF_STATUS_REPORT")
+        return bool(ekf and (ekf.flags & EKF_NEEDED) == EKF_NEEDED and not ekf.flags & EKF_CONST_POS)
+
+    def _arm_from_zero(self):
+        """No position on the ground (floor sensor too close to read): start the motors in
+        GUIDED_NOGPS, which needs no position. Returns (ok, message)."""
+        if not self._set_mode(MODE_GUIDED_NOGPS):
+            return False, "הבקר לא עבר למצב המראה בלי מיקום (GUIDED_NOGPS)"
+        ok, why = self._start_motors()
+        if not ok:
+            self._set_mode(MODE_GUIDED)
+            return False, why
+        self.event("המנועים הותנעו בלי מיקום (GUIDED_NOGPS)")
+        return True, ""
+
+    def _climb_to_position(self):
+        """Takeoff from height 0 without a position: climb gently and level in GUIDED_NOGPS until
+        the floor sensor reads and the EKF has a position, then switch to GUIDED and hold.
+        No position in time -> LAND. The pilot's switch takes over at any moment."""
+        q = [1.0, 0.0, 0.0, 0.0]               # level, keep heading
+        mask = 0b00000111                       # ignore body rates, use attitude + thrust
+        t0 = time.time()
+        self.climbing = True
+        try:
+            while time.time() - t0 < NOPOS_CLIMB_S:
+                if self.mode() != "GUIDED_NOGPS" or not self.armed():
+                    self.event("ההמראה בלי מיקום הופסקה (המתג בשלט או כיבוי)")
+                    return
+                alt = self.rel_alt()
+                ds = self.get("DISTANCE_SENSOR")
+                rng = ds.current_distance / 100.0 if ds else 0.0
+                if self._ekf_ok() and rng >= 0.3:
+                    if self._set_mode(MODE_GUIDED):
+                        self._hold()
+                        self.event("יש מיקום ב-%.1f מ' – עבר ל-GUIDED ומרחף" % rng)
+                        # finish the climb to the takeoff height with a position target
+                        lp = self.get("LOCAL_POSITION_NED")
+                        if lp and rng < self.cfg.takeoff_alt:
+                            self._offset(0, 0, -(self.cfg.takeoff_alt - rng))
+                        return
+                self.mav.mav.set_attitude_target_send(
+                    0, self.target[0], self.target[1], mask, q, 0, 0, 0, NOPOS_THRUST)
+                time.sleep(0.1)
+            # no position: come down
+            self.mav.mav.command_long_send(self.target[0], self.target[1],
+                                           mavutil.mavlink.MAV_CMD_NAV_LAND, 0, 0, 0, 0, 0, 0, 0, 0)
+            self.event("אין מיקום תוך %d שניות – נוחת" % NOPOS_CLIMB_S)
+        finally:
+            self.climbing = False
+
     def _stop_motors(self):
         self.mav.mav.command_long_send(
             self.target[0], self.target[1],
@@ -409,7 +476,7 @@ class Drone:
             alt = self.rel_alt()
             if my != self.guard_id or not self.armed() or (alt is not None and alt > 0.3):
                 return
-        if self.armed() and self.mode() == "GUIDED" and self.landed():
+        if self.armed() and self.mode() in ("GUIDED", "GUIDED_NOGPS") and self.landed():
             self._stop_motors()
             self.event("לא הייתה המראה תוך %d שניות – המנועים כובו" % secs)
 
@@ -419,6 +486,12 @@ class Drone:
         step: move distance for forward/back/left/right – the normal step or the long step only.
         """
         st = self.state()
+        if cmd in ("stop", "land") and st["mode"] == "GUIDED_NOGPS":
+            # still climbing from height 0 without a position: the safe stop is to land
+            self.mav.mav.command_long_send(self.target[0], self.target[1],
+                                           mavutil.mavlink.MAV_CMD_NAV_LAND, 0, 0, 0, 0, 0, 0, 0, 0)
+            self.event("נחיתה (עוד בלי מיקום)")
+            return True, "נוחת" if cmd == "land" else "עוד אין מיקום לריחוף – נוחת"
         if cmd == "stop":  # always allowed while the Pi is in control
             if st["mode"] != "GUIDED":
                 return False, "השליטה כרגע בשלט – אין צורך לעצור"
@@ -433,9 +506,12 @@ class Drone:
                 return False, "הרחפן כבר באוויר 🙂"
             if st["armed"]:
                 return True, "המנועים כבר מסתובבים"
-            ok, why = self._start_motors()
+            if self._ekf_ok():
+                ok, why = self._start_motors()
+            else:
+                ok, why = self._arm_from_zero()     # no position on the ground: GUIDED_NOGPS
             if not ok:
-                return False, why.replace("ההמראה הפעם מהשלט", "ההתנעה הפעם מהשלט")
+                return False, why
             threading.Thread(target=self._takeoff_guard, args=(ARM_GUARD_S,), daemon=True).start()
             return True, "המנועים מסתובבים – עכשיו המראה (תוך %d שניות)" % ARM_GUARD_S
         if cmd == "disarm":
@@ -450,6 +526,21 @@ class Drone:
         if cmd == "takeoff":
             if not st["landed"]:
                 return False, "הרחפן כבר באוויר 🙂"
+            if self.climbing:
+                return True, "כבר ממריא"
+            if not self._ekf_ok() or st["mode"] == "GUIDED_NOGPS":
+                # height 0, no position yet (floor sensor too close): climb in GUIDED_NOGPS until
+                # the drone has a position, then GUIDED. The switch on the remote takes over anytime.
+                if not st["armed"]:
+                    ok, why = self._arm_from_zero()
+                    if not ok:
+                        return False, why
+                elif st["mode"] != "GUIDED_NOGPS" and not self._set_mode(MODE_GUIDED_NOGPS):
+                    return False, "הבקר לא עבר למצב המראה בלי מיקום"
+                self.guard_id += 1                # the climb replaces the ARM guard
+                threading.Thread(target=self._climb_to_position, daemon=True).start()
+                self.event("המראה מגובה 0 (בלי מיקום) – מטפס עד שיש מיקום")
+                return True, "ממריא – עולה לאט עד שיש מיקום ואז מרחף"
             if not st["armed"]:
                 # from the ground: the Pi starts the motors itself (the switch is already on Pi,
                 # so the pilot chose this; switching back to the remote takes over at any moment)

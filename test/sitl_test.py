@@ -334,6 +334,38 @@ def main():
         s = wait(lambda s: not s["armed"], 40)
         check("land after phone takeoff", not s["armed"])
 
+        # height 0 like Gal's drone: the floor sensor reads 0 on the ground, so no position there.
+        # ARM and takeoff from the phone still work: GUIDED_NOGPS climb until a position, then GUIDED.
+        pilot.mav.param_set_send(1, 1, b"SIM_SONAR_OFFSET", 0.0, 9)
+        time.sleep(1)
+        for _ in range(5):
+            rc(1100, 1000); time.sleep(0.2)   # flip the switch away and back: a mode change needs a switch move
+        for _ in range(10):
+            rc(1800, 1000); time.sleep(0.2)
+        ekf_ok = lambda s: next(c["ok"] for c in s["checks"] if c["id"] == "ekf")
+        s = wait(lambda s: s["mode"] == "GUIDED" and not ekf_ok(s), 60)   # the EKF drops its position
+        print("   height-0 setup:", s["mode"], "ekf_ok=%s" % ekf_ok(s), s["why_not"])
+        check("height 0: no position on the ground (like Gal's drone)", not ekf_ok(s), str(s["why_not"]))
+        r = api("/api/cmd", {"cmd": "arm"})
+        s = wait(lambda s: s["armed"], 5)
+        check("height 0: ARM from the phone without a ground position", r["ok"] and s["armed"], r["msg"] + " · " + str(s["mode"]))
+        r = api("/api/cmd", {"cmd": "disarm"})
+        s = wait(lambda s: not s["armed"], 5)
+        check("height 0: DISARM", r["ok"] and not s["armed"], r["msg"])
+        r = api("/api/cmd", {"cmd": "takeoff"})
+        s = wait(lambda s: s["mode"] == "GUIDED" and s["alt"] is not None and s["alt"] > 0.6, 30)
+        time.sleep(4); s = state()
+        check("height 0: takeoff from the phone climbs, gets a position, hovers in GUIDED",
+              r["ok"] and s["armed"] and s["mode"] == "GUIDED" and 0.6 < (s["alt"] or 0) < 1.6,
+              "%s · mode=%s alt=%s" % (r["msg"], s["mode"], s["alt"]))
+        r = api("/api/cmd", {"cmd": "forward"})
+        check("height 0: after takeoff the phone moves the drone", r["ok"], r["msg"])
+        time.sleep(4)
+        api("/api/cmd", {"cmd": "land"})
+        s = wait(lambda s: not s["armed"], 40)
+        check("height 0: land", not s["armed"])
+        pilot.mav.param_set_send(1, 1, b"SIM_SONAR_OFFSET", 0.05, 9)
+
         # ground check: phone connected, motors off -> a short "-ground" recording that converts
         time.sleep(14)  # let the flight recording close
         before = set(os.listdir(fdir))
