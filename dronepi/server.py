@@ -496,6 +496,14 @@ class Drone:
             mavutil.mavlink.MAV_FRAME_BODY_OFFSET_NED, mask,
             fwd, right, down, 0, 0, 0, 0, 0, 0, 0, 0)
 
+    def _slow(self):
+        """Indoors: every move the phone asks for is flown slowly (the controller's own cruise speed
+        sent the real drone home at 3 m/s and past the point). Sent before each move."""
+        for kind, speed in ((1, self.cfg.move_speed), (2, self.cfg.move_speed), (3, self.cfg.move_speed)):
+            self.mav.mav.command_long_send(
+                self.target[0], self.target[1], mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED, 0,
+                kind, speed, -1, 0, 0, 0, 0)          # 1 = ground speed, 2 = climb, 3 = descent
+
     def _hold(self):
         self._offset(0, 0, 0)
 
@@ -738,7 +746,8 @@ class Drone:
             dist = math.hypot(lp.x - self.home[0], lp.y - self.home[1])
             if dist > HOME_MAX_M:
                 return False, "נקודת ההמראה יוצאת %.0f מ' מכאן – המיקום כנראה קפץ, לא חוזר לבד" % dist
-            # fly back to the takeoff point at the current height
+            # fly back to the takeoff point at the current height, slowly
+            self._slow()
             mask = 0b110111111000  # use position only
             self.mav.mav.set_position_target_local_ned_send(
                 0, self.target[0], self.target[1], mavutil.mavlink.MAV_FRAME_LOCAL_NED, mask,
@@ -766,6 +775,7 @@ class Drone:
                     return False, "זה הגובה המרבי (%.1f מ')" % self.cfg.max_alt
                 if new_alt < self.cfg.min_alt:
                     return False, "זה הגובה הנמוך ביותר (%.1f מ') – כדי לנחות, לחץ נחיתה" % self.cfg.min_alt
+            self._slow()
             self._offset(f, r, d)
             self.last_move = time.time()
             names = {"forward": "קדימה", "back": "אחורה", "left": "שמאלה",
@@ -1103,6 +1113,8 @@ def main():
     p.add_argument("--climb-rate", type=float, default=NOPOS_RATE,
                    help="climb speed of the height-0 takeoff until there is a position, m/s")
     p.add_argument("--hotspot", default="drone-pi", help="name of the Pi's own Wi-Fi network (NetworkManager connection)")
+    p.add_argument("--move-speed", type=float, default=0.5,
+                   help="speed of every phone move and of return-to-takeoff, m/s")
     p.add_argument("--test-mode", action="store_true",
                    help="start read-only: the buttons are shown but send nothing")
     p.add_argument("--step", type=float, default=0.5, help="move step, m")

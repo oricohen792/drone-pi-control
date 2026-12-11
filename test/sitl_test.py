@@ -104,6 +104,20 @@ def main():
                                                     1500, 1500, sticks["thr"], 1500, sticks["mode"], 0, 0, 0)
                 time.sleep(0.1)
         threading.Thread(target=remote, daemon=True).start()
+
+        # the phone page polls the Pi all the time; the test does the same while the Pi flies the drone
+        # (without it the Pi's "phone gone" watchdog stops every slow move after 1.5 s)
+        phone = {"on": False}
+
+        def phone_poll():
+            while True:
+                if phone["on"]:
+                    try:
+                        state()
+                    except Exception:
+                        pass
+                time.sleep(0.4)
+        threading.Thread(target=phone_poll, daemon=True).start()
         procs.append(stop_rc)
 
         def settle(timeout=15):
@@ -184,6 +198,7 @@ def main():
                 rc(1800, 1500); time.sleep(0.2)
             s = wait(lambda s: s["mode"] == "GUIDED", 10)
             check("mode GUIDED after switch", s["mode"] == "GUIDED" and s["can_fly"], "; ".join(s["why_not"]))
+            phone["on"] = True
             r = api("/api/cmd", {"cmd": "takeoff"})
             check("takeoff refused while already flying", not r["ok"], r["msg"])
             time.sleep(3)
@@ -209,6 +224,13 @@ def main():
 
             s = state()
             r = api("/api/cmd", {"cmd": "home"})
+            vmax, t_end, prev = 0.0, time.time() + 6, None
+            while time.time() < t_end:              # how fast does it fly home?
+                q = state()["pos"]; now = time.time()
+                if prev:
+                    vmax = max(vmax, math.hypot(q[0] - prev[1][0], q[1] - prev[1][1]) / (now - prev[0]))
+                prev = (now, q); time.sleep(0.5)
+            check("home is flown slowly (limit 0.5 m/s)", 0.15 < vmax < 0.9, "fastest %.2f m/s" % vmax)
             after = settle(25)
             home = s["home"]
             off = math.hypot(after[0] - home[0], after[1] - home[1])
@@ -248,6 +270,7 @@ def main():
             r = api("/api/cmd", {"cmd": "up"}); time.sleep(5)
 
             # phone disconnect: stop polling for 3 s while moving -> one hold, no landing
+            phone["on"] = False
             r = api("/api/cmd", {"cmd": "forward"})
             time.sleep(3)  # nothing polls the server now
             s = state()
@@ -268,6 +291,7 @@ def main():
             r = api("/api/cmd", {"cmd": "land"})
             s = wait(lambda s: not s["armed"] or (s["alt"] is not None and s["alt"] < 0.1), 40)
             check("land", r["ok"] and (s["alt"] is None or s["alt"] < 0.2), "alt=%s mode=%s" % (s["alt"], s["mode"]))
+            phone["on"] = False   # the black-box checks below need the phone gone
 
             # black box: the flight was recorded and converts for the flights player
             s = wait(lambda s: not s["armed"], 20)
