@@ -47,7 +47,7 @@ After=network.target
 [Service]
 User=$USER
 WorkingDirectory=$DIR
-# stage 0 (read-only). For flight tests add: --enable-flight
+# phone control on (the switch on the remote decides). Read-only start: add --test-mode
 ExecStart=/usr/bin/python3 $DIR/dronepi/server.py --device /dev/ttyAMA0 --baud 921600 --port 80
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 Restart=always

@@ -7,7 +7,7 @@ A phone control page for an ArduPilot drone. The page is served by a Raspberry P
 - The Pi never arms, never disarms, and never changes the flight mode. The one exception is LAND, and only when the pilot presses the land button.
 - When the switch is not on GUIDED, every button is grey and the Pi refuses all commands.
 - If the phone disconnects, the Pi sends a single "hold position" command and then does nothing. It never tries to land on its own.
-- **Stage 0 is the default and is read-only.** Flight commands stay off until the server runs with `--enable-flight`.
+- **The switch on the remote decides.** Phone commands work only while the remote's mode switch is on Pi (GUIDED); switching back gives the remote control at once. A read-only test mode is optional: the small link at the bottom of the phone page (saved on the Pi), or start the server with `--test-mode`.
 - **Black box:** every armed flight is recorded to `~/flights/<date-time>.tlog`. The file holds all MAVLink traffic plus every command the Pi sent. It opens in Mission Planner and MAVExplorer.
 
 ## Wiring (Pi 5 ↔ flight controller)
@@ -40,7 +40,7 @@ sudo reboot
    3. Use the buttons. Each one moves 0.5 m.
    4. To take over, flip the switch back.
 
-To turn on flight commands, edit `/etc/systemd/system/drone-pi.service`, add `--enable-flight` to `ExecStart`, then run `sudo systemctl daemon-reload && sudo systemctl restart drone-pi`.
+Phone control is on by default. To lock the phone to test mode (buttons shown only), use the link at the bottom of the phone page; the same link turns it back on.
 
 ## Test against the ArduPilot simulator (Linux/WSL)
 ```bash

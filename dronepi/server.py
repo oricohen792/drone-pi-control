@@ -686,7 +686,9 @@ def main():
     p.add_argument("--port", type=int, default=80)
     p.add_argument("--bind", default="0.0.0.0", help="address to listen on (127.0.0.1 behind a proxy)")
     p.add_argument("--enable-flight", action="store_true",
-                   help="allow flight commands (default: stage 0, read-only)")
+                   help="(default now) flight commands on; the switch on the remote decides who controls")
+    p.add_argument("--test-mode", action="store_true",
+                   help="start read-only: the buttons are shown but send nothing")
     p.add_argument("--step", type=float, default=0.5, help="move step, m")
     p.add_argument("--long-step", type=float, default=2.0, help="long move step (phone toggle), m")
     p.add_argument("--yaw-step", type=int, default=30, help="rotate step, degrees")
@@ -704,6 +706,7 @@ def main():
     p.add_argument("--pi-name", default="gal", help="name of this drone in the server's request log")
     p.add_argument("--requests-only", action="store_true", help="upload the request log but not the flights")
     cfg = p.parse_args()
+    cfg.enable_flight = not cfg.test_mode
     # the pilot's choice on the phone (test mode / phone control) wins over the command line
     saved = load_settings(cfg)
     if "enable_flight" in saved:

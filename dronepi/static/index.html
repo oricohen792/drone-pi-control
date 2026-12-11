@@ -31,10 +31,7 @@
   #arm.on { background:#7a2e2e; }
   #arm small { display:block; font-size:12px; font-weight:400; opacity:.85; }
   #arm .fill { position:absolute; inset:0; width:0; background:#ffffff33; pointer-events:none; }
-  #flightOn { background:#1d6fa5; padding:14px 6px; font-size:19px; position:relative; overflow:hidden; user-select:none; -webkit-user-select:none; display:none; }
-  #flightOn small { display:block; font-size:12px; font-weight:400; opacity:.85; }
-  #flightOn .fill { position:absolute; inset:0; width:0; background:#ffffff33; pointer-events:none; }
-  #flightOff { background:none; color:var(--mute); font-weight:400; font-size:14px; text-decoration:underline; display:none; }
+  #flightMode { background:none; color:var(--mute); font-weight:400; font-size:14px; text-decoration:underline; display:none; }
   #land { background:var(--warn); padding:20px 6px; font-size:21px; }
   .pad { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
   .pad button { background:var(--btn); padding:20px 4px; font-size:20px; }
@@ -61,7 +58,6 @@
 <main>
   <div id="status"><span id="dot"></span><span id="state">לא מחובר</span></div>
   <div id="sub"></div>
-  <button id="flightOn"><span class="fill" id="ffill"></span>הפעל שליטה מהטלפון<small>החזק 2 שניות – רק כשאתה מוכן לטוס</small></button>
   <button id="connect" onclick="toggleConnect()">התחבר</button>
 
   <button id="arm"><span class="fill" id="afill"></span><span id="armT">התנע מנועים (ARM)</span><small id="armS">החזק 2 שניות</small></button>
@@ -92,7 +88,7 @@
     <div class="loghead">מה נשלח <span>(נשמר ברחפן ועולה לשרת כשיש אינטרנט)</span></div>
     <div id="log"><div class="empty">עוד לא נשלחו בקשות</div></div>
   </div>
-  <button id="flightOff" onclick="setFlight(false)">חזרה למצב בדיקה (הכפתורים מוצגים בלבד)</button>
+  <button id="flightMode" onclick="toggleFlight()"></button>
   <button id="update" onclick="update()" style="background:none;color:var(--mute);font-weight:400;font-size:14px;text-decoration:underline">עדכון תוכנה</button>
 </main>
 <div id="toast"></div>
@@ -165,16 +161,19 @@ let armPressWasHold = false;
 $('arm').addEventListener('pointerdown', () => { armPressWasHold = !armedOnGround(); }, true);
 holdButton('arm', 'afill', 'להתנעת המנועים', () => cmd('arm'), () => !armedOnGround());
 $('arm').addEventListener('click', () => { if (!armPressWasHold && !$('arm').disabled && armedOnGround()) cmd('disarm'); });
-// test mode <-> phone control: the pilot turns it on here (hold 2 s + confirm); saved on the Pi
+// optional test mode (buttons shown only), a small link at the bottom; saved on the Pi.
+// Normally off: the switch on the remote already decides whether the phone controls the drone.
 async function setFlight(on){
   try {
     const r = await fetch('/api/flight_mode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on})});
     const j = await r.json(); toast((j.ok?'✓ ':'ℹ️ ')+j.msg);
   } catch(e){ toast('הקשר עם הרחפן לא זמין כרגע'); }
 }
-holdButton('flightOn', 'ffill', 'להפעלת שליטה מהטלפון', () => {
-  if (confirm('להפעיל שליטה בטיסה מהטלפון?\nמעכשיו הכפתורים שולחים פקודות לרחפן (רק כשהמתג בשלט על Pi).')) setFlight(true);
-});
+function toggleFlight(){
+  if (!st) return;
+  if (st.flight_enabled) setFlight(false);
+  else if (confirm('להחזיר את השליטה מהטלפון?\nהכפתורים ישלחו פקודות לרחפן כשהמתג בשלט על Pi.')) setFlight(true);
+}
 async function update(){
   if (!confirm('לעדכן את התוכנה? (הרחפן צריך אינטרנט)')) return;
   try { const r = await fetch('/api/update',{method:'POST'}); const j = await r.json(); toast((j.ok?'✓ ':'ℹ️ ')+j.msg); }
@@ -199,9 +198,11 @@ function render(){
   $('arm').classList.toggle('on', !!idle);
   $('armT').textContent = idle ? 'כבה מנועים (DISARM)' : 'התנע מנועים (ARM)';
   $('armS').textContent = idle ? 'לחיצה אחת' : 'החזק 2 שניות';
-  $('flightOn').style.display = (fcOk && !st.flight_enabled) ? 'block' : 'none';
-  $('flightOff').style.display = (fcOk && st.flight_enabled) ? 'block' : 'none';
-  $('flightOff').disabled = !!(st && st.armed);
+  $('flightMode').style.display = fcOk ? 'block' : 'none';
+  if (fcOk) {
+    $('flightMode').textContent = st.flight_enabled ? 'נעילה למצב בדיקה (הכפתורים מוצגים בלבד)' : 'ביטול מצב בדיקה – חזרה לשליטה מהטלפון';
+    $('flightMode').disabled = !!(st.flight_enabled && st.armed);
+  }
   $('arm').disabled = !(fcOk && st.can_takeoff && (idle || !st.armed));
   $('alt').textContent = 'גובה ' + (fcOk && st.alt!=null ? st.alt.toFixed(1)+" מ'" : '—');
   if (st && st.limits) {
