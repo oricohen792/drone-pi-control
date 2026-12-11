@@ -23,6 +23,7 @@ import os
 import subprocess
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from pymavlink import mavutil
@@ -47,6 +48,7 @@ STREAMS = {
 STALE_S = 2.5          # a sensor older than this counts as missing
 TAKEOFF_GUARD_S = 8    # motors started from the phone but not off the ground by then -> stop them
 ARM_GUARD_S = 10     # motors idling on the ground after ARM, waiting for the takeoff press
+STATUS_REPORT_S = 60    # how often the Pi tells the server its version (when it has internet)
 VERSION_CHECK_S = 300   # how often the Pi asks GitHub whether a newer version exists
 GROUND_REC_MAX_S = 600  # a ground check recording (phone connected, motors off) stops after 10 min
 PHONE_TIMEOUT_S = 1.5  # no poll from the phone for this long = disconnected
@@ -688,6 +690,28 @@ def version_checker(drone, cfg):
         time.sleep(VERSION_CHECK_S)
 
 
+def status_reporter(drone, cfg):
+    """Once a minute, when there is internet: tell the black-box server which software version
+    runs here (so the team can see whether Gal's Pi is up to date). Never blocks anything."""
+    if not cfg.upload_url:
+        return
+    url = cfg.upload_url.rsplit("/", 1)[0] + "/status?pi=" + cfg.pi_name
+    time.sleep(15)
+    while True:
+        try:
+            v = drone.version
+            body = json.dumps({"version": v.get("current"), "latest": v.get("latest"), "behind": v.get("behind"),
+                               "checked": v.get("checked"), "flight_enabled": cfg.enable_flight,
+                               "armed": drone.armed(), "mode": drone.mode(),
+                               "phone": drone.phone_was_connected}).encode()
+            req = urllib.request.Request(url, data=body, method="POST",
+                                         headers={"X-Flight-Key": cfg.upload_key, "Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=10).read()
+        except Exception as e:
+            log.info("status report later: %s", e)
+        time.sleep(STATUS_REPORT_S)
+
+
 def settings_path(cfg):
     return os.path.join(cfg.flights_dir, "settings.json")
 
@@ -762,6 +786,7 @@ def main():
     threading.Thread(target=link, daemon=True).start()
     threading.Thread(target=uploader, args=(drone, cfg), daemon=True).start()
     threading.Thread(target=version_checker, args=(drone, cfg), daemon=True).start()
+    threading.Thread(target=status_reporter, args=(drone, cfg), daemon=True).start()
     srv = ThreadingHTTPServer((cfg.bind, cfg.port), make_handler(drone, cfg))
     log.info("http on :%d", cfg.port)
     srv.serve_forever()

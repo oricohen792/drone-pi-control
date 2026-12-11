@@ -135,6 +135,11 @@ def convert(tlog, out, vehicle="Gal's drone (ArduPilot + Raspberry Pi 5)"):
         "sensors_short": "ArduPilot EKF (optical flow MTF-01 + baro) · down rangefinder · battery · remote",
         "control": "pilot + Pi (GUIDED)",
         "device": {"log_file": os.path.basename(tlog)},
+        # for the sessions grid on flights.html (one row per phone connection / flight)
+        "kind": "ground" if stamp.endswith("-ground") else "flight",
+        "pi_cmds": pi_cmds,
+        "max_alt": round(max(S["alt"][1]), 2) if S["alt"][1] else None,
+        "modes": sorted({e[1][5:] for e in events if e[1].startswith("mode ")}),
     }
     extras = {"events": {"note": "t (s), text. 'PI: ' = command from the phone page", "events": events}}
     if len(path) >= 2:

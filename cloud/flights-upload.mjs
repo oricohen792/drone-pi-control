@@ -29,7 +29,7 @@ function buildIndex(write = true) {
     try {
       const m = JSON.parse(fs.readFileSync(f, 'utf8'));
       const pick = {};
-      for (const k of ['id', 'title', 'source', 'vehicle', 'date', 'duration_s', 'video', 'summary', 'sensors_short', 'control']) pick[k] = m[k] ?? null;
+      for (const k of ['id', 'title', 'source', 'vehicle', 'date', 'duration_s', 'video', 'summary', 'sensors_short', 'control', 'kind', 'pi_cmds', 'max_alt', 'modes']) pick[k] = m[k] ?? null;
       metas.push(pick);
     } catch { /* skip a broken folder */ }
   }
@@ -79,6 +79,28 @@ http.createServer((req, res) => {
       fs.mkdirSync(REQ_DIR, { recursive: true });
       if (good.length) fs.appendFileSync(f, good.join('\n') + '\n');
       json(res, 200, { ok: true, added: good.length });
+    });
+    return;
+  }
+  // Pi status: the Pi posts its software version (and a few live facts) every minute when it has internet;
+  // GET is public (CORS) so the server pages can show which version is on Gal's drone
+  if (u.pathname === '/api/flights/status') {
+    const pi = (u.searchParams.get('pi') || 'gal').replace(/[^a-z0-9-]/g, '').slice(0, 20) || 'gal';
+    const f = path.join(REQ_DIR, pi + '.status.json');
+    if (req.method === 'GET') {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      if (!fs.existsSync(f)) return json(res, 200, { pi, seen: null });
+      try { return json(res, 200, JSON.parse(fs.readFileSync(f, 'utf8'))); } catch { return json(res, 200, { pi, seen: null }); }
+    }
+    if (req.method !== 'POST') return json(res, 405, { ok: false });
+    if (req.headers['x-flight-key'] !== KEY) return json(res, 403, { ok: false, error: 'key' });
+    const parts = []; let n = 0;
+    req.on('data', c => { n += c.length; if (n <= 2e4) parts.push(c); });
+    req.on('end', () => {
+      let body; try { body = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { return json(res, 400, { ok: false }); }
+      fs.mkdirSync(REQ_DIR, { recursive: true });
+      fs.writeFileSync(f, JSON.stringify({ ...body, pi, seen: Date.now() / 1000 }));
+      json(res, 200, { ok: true });
     });
     return;
   }

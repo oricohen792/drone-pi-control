@@ -57,12 +57,15 @@
   .info b { color:#fff; }
   /* phone */
   .phone iframe { width:370px; max-width:100%; height:760px; border:12px solid #23262c; border-radius:36px; background:#fff; display:block; box-shadow:0 10px 30px #0008; }
+  .galver { margin:8px auto 0; padding:6px 12px; border-radius:8px; font-size:14px; display:inline-block; direction:rtl; }
+  .galver.ok { background:#1e3d2a; color:#7ee2a0; } .galver.old { background:#4a3a10; color:#f6c453; } .galver.wait { background:#2a2a2a; color:#aaa; }
 </style>
 </head>
 <body>
 <header>
   <h1>🎮 סימולציה: השלט של גל ← הרחפן ← הטלפון</h1>
   <p class="sub">רחפן מדומה (ArduPilot אמיתי, מוגדר כמו של גל). אתה גם הטייס עם השלט וגם גל עם הטלפון.</p>
+<div style="text-align:center"><div id="galVer" class="galver wait">📱 השלט אצל גל: בודק...</div></div>
 </header>
 
 <div class="steps">
@@ -254,6 +257,30 @@ async function poll(){
   setTimeout(poll, 250);
 }
 poll();
+</script>
+<script>
+// Which version of the phone remote runs on Gal's Pi (the Pi reports every minute when it has internet),
+// compared with the latest version on GitHub.
+(function(){
+  const el = document.getElementById('galVer'); if (!el) return;
+  const ago = s => { const m = Math.round((Date.now()/1000 - s) / 60); return m < 1 ? 'עכשיו' : m < 60 ? 'לפני ' + m + ' דק\'' : m < 1440 ? 'לפני ' + Math.round(m/60) + ' שע\'' : 'לפני ' + Math.round(m/1440) + ' ימים'; };
+  async function load(){
+    let st = {}, gh = null;
+    try { st = await (await fetch('https://robot.16-76-185-174.sslip.io/api/flights/status?pi=gal', {cache:'no-store'})).json(); } catch(e){}
+    try { gh = await (await fetch('https://api.github.com/repos/oricohen792/drone-pi-control/commits/main')).json(); } catch(e){}
+    const latest = gh && gh.sha ? gh.sha.slice(0, 7) : (st.latest || null);
+    if (!st.seen || !st.version) {
+      el.className = 'galver wait';
+      el.textContent = '📱 השלט אצל גל: עוד לא דיווח גרסה (מדווח אחרי "עדכון תוכנה" ראשון, כשיש ל-Pi אינטרנט)' + (latest ? ' · אחרונה בגיטהאב: ' + latest : '');
+      return;
+    }
+    const upToDate = latest ? latest.startsWith(st.version) || st.version.startsWith(latest) : st.behind === 0;
+    el.className = 'galver ' + (upToDate ? 'ok' : 'old');
+    el.textContent = '📱 השלט אצל גל: גרסה ' + st.version + (upToDate ? ' ✓ מעודכנת' : ' ⚠ יש חדשה' + (latest ? ' (' + latest + ')' : '') + ' – צריך "עדכון תוכנה"')
+      + ' · דיווח אחרון ' + ago(st.seen);
+  }
+  load(); setInterval(load, 60000);
+})();
 </script>
 </body>
 </html>
