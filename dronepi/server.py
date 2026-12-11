@@ -490,7 +490,9 @@ class Drone:
 
     def _offset(self, fwd, right, down):
         # position offset from the current position, in the drone's body frame
-        mask = 0b110111111000  # use position only
+        # position + "keep the heading": without the yaw the controller turns the nose toward the
+        # direction of travel (at the slow indoor speed it did so on every step, in the simulator)
+        mask = 0b100111111000  # use position and yaw; in a body frame yaw 0 = the current heading
         self.mav.mav.set_position_target_local_ned_send(
             0, self.target[0], self.target[1],
             mavutil.mavlink.MAV_FRAME_BODY_OFFSET_NED, mask,
@@ -748,10 +750,11 @@ class Drone:
                 return False, "נקודת ההמראה יוצאת %.0f מ' מכאן – המיקום כנראה קפץ, לא חוזר לבד" % dist
             # fly back to the takeoff point at the current height, slowly
             self._slow()
-            mask = 0b110111111000  # use position only
+            att = self.get("ATTITUDE")
+            mask = 0b100111111000 if att else 0b110111111000   # position + keep the current heading
             self.mav.mav.set_position_target_local_ned_send(
                 0, self.target[0], self.target[1], mavutil.mavlink.MAV_FRAME_LOCAL_NED, mask,
-                self.home[0], self.home[1], lp.z, 0, 0, 0, 0, 0, 0, 0, 0)
+                self.home[0], self.home[1], lp.z, 0, 0, 0, 0, 0, 0, att.yaw if att else 0, 0)
             self.last_move = time.time()
             self.event("חזרה לנקודת ההמראה (%.1f מ')" % dist)
             return True, "חוזר לנקודת ההמראה (%.1f מ')" % dist
