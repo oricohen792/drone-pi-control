@@ -877,9 +877,10 @@ def wifi_switch(drone, cfg, to_hotspot):
     If the office Wi-Fi is not found, NetworkManager brings the drone's own network back."""
     cmd = ["sudo", "-n", "nmcli", "con", "up" if to_hotspot else "down", cfg.hotspot]
     try:
-        r = subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=5)
+        r = subprocess.run(["sudo", "-n", "nmcli", "-v"], capture_output=True, timeout=5)
         if r.returncode != 0:
-            return False, "ל-Pi אין הרשאה להחליף רשת מהדף. ב-SSH: sudo nmcli con %s %s" % ("up" if to_hotspot else "down", cfg.hotspot)
+            return False, ("ל-Pi אין הרשאה להחליף רשת מהדף. פעם אחת ב-SSH של ה-Pi: "
+                           "echo \"$USER ALL=(root) NOPASSWD: /usr/bin/nmcli\" | sudo tee /etc/sudoers.d/drone-pi-wifi")
         r = subprocess.run(["nmcli", "-t", "-f", "NAME", "con", "show"], capture_output=True, text=True, timeout=5)
         if cfg.hotspot not in r.stdout.splitlines():
             return False, "הרשת %s לא מוגדרת על ה-Pi (מריצים שוב את install.sh)" % cfg.hotspot

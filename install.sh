@@ -57,6 +57,8 @@ RestartSec=2
 WantedBy=multi-user.target
 EOF
 echo "$USER ALL=(root) NOPASSWD: /usr/bin/systemctl restart drone-pi" | sudo tee /etc/sudoers.d/drone-pi >/dev/null
+# the phone page may switch the Pi between the office Wi-Fi and its own network
+echo "$USER ALL=(root) NOPASSWD: /usr/bin/nmcli" | sudo tee /etc/sudoers.d/drone-pi-wifi >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl enable --now drone-pi
 
