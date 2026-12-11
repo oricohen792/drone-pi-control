@@ -15,6 +15,7 @@ Safety model (agreed with the pilot):
 
 Only dependency: pymavlink (stdlib HTTP server, no Flask).
 """
+import collections
 import argparse
 import json
 import logging
@@ -105,12 +106,29 @@ NOPOS_RATE = 0.1     # takeoff climb speed, m/s (Gal: 1 m in 10 s), all the way 
 NOPOS_THRUST = 0.20  # GUIDED_NOGPS thrust at the start of the ramp (0.5 = hold height, above = climb)
 NOPOS_THRUST_MAX = 0.65   # the ramp never goes above this
 MODE_GUIDED, MODE_GUIDED_NOGPS = 4, 20
+HOME_GROUND_CM = 5    # rangefinder at or under this = still on the floor
+HOME_STEADY_M = 0.3   # the floor position counts only if it moved less than this in the 2 s before lift-off
 HOME_MAX_M = 8        # never fly 'home' further than this: a jumped position must not send the drone away
 ARM_GUARD_S = 10     # motors idling on the ground after ARM, waiting for the takeoff press
 STATUS_REPORT_S = 60    # how often the Pi tells the server its version (when it has internet)
 VERSION_CHECK_S = 300   # how often the Pi asks GitHub whether a newer version exists
 GROUND_REC_MAX_S = 600  # a ground check recording (phone connected, motors off) stops after 10 min
 PHONE_TIMEOUT_S = 1.5  # no poll from the phone for this long = disconnected
+
+
+def pick_home(hist, ground_t):
+    """Takeoff point from the positions recorded since arming: ((x, y), from_floor).
+    hist = [(time, x, y), ...], last one = now (in the air, position good);
+    ground_t = last time the rangefinder read 'on the floor'."""
+    now, x, y = hist[-1]
+    before = [h for h in hist if h[0] <= ground_t]
+    if before and now - ground_t < 6:
+        t0, fx, fy = before[-1]
+        steady = [h for h in before if h[0] >= t0 - 2]
+        spread = max(math.hypot(h[1] - fx, h[2] - fy) for h in steady)
+        if t0 - steady[0][0] >= 1 and spread < HOME_STEADY_M and math.hypot(x - fx, y - fy) < 3:
+            return (fx, fy), True
+    return (x, y), False
 
 
 class Drone:
@@ -135,6 +153,8 @@ class Drone:
         self.tlog_t0, self.tlog_flew = 0.0, False
         self.ground_capped = False
         self.home = None      # takeoff point (local x, y), set when the drone arms
+        self.pos_hist = collections.deque(maxlen=150)   # (time, x, y) while armed, before the takeoff point is set
+        self.ground_t = 0     # last time the rangefinder said "on the floor"
         self.guard_id = 0     # newest motors-on-the-ground guard
         self.version = {}     # {current, latest, behind, what, checked} from version_checker
         self.climbing = False # takeoff from height 0 in progress
@@ -232,15 +252,21 @@ class Drone:
             if t == "HEARTBEAT" and m.get_srcSystem() != self.target[0]:
                 continue  # ignore other GCSs / ourselves
             self.record(m)
+            if t == "DISTANCE_SENSOR" and self.home is None and m.current_distance <= HOME_GROUND_CM:
+                self.ground_t = time.time()          # still on the floor
             if t == "LOCAL_POSITION_NED" and self.home is None and self.armed():
-                # the takeoff point: the first moment in the air with a real position. On the ground
-                # the position is garbage (11/12: it drifted 36 m while the drone stood still).
+                # the takeoff point is decided at the first moment in the air with a real position
+                # (on the ground the position can be garbage: 11/12 it drifted 36 m standing still).
+                # By then a manual takeoff has already drifted (11/12 flight 60: 0.93 m), so if the
+                # position was steady on the floor we go back to where the drone left it.
+                self.pos_hist.append((time.time(), m.x, m.y))
                 ds = self.get("DISTANCE_SENSOR")
                 if self._ekf_ok() and ds and ds.current_distance >= 30:
-                    self.home = (m.x, m.y)
-                    self.event("נקודת ההמראה נקבעה")
-            elif t == "STATUSTEXT" and "started relative aiding" in m.text and self.home is not None:
-                self.home = None   # the EKF restarted its position: the old point means nothing now
+                    self.home, floor = pick_home(self.pos_hist, self.ground_t)
+                    self.event("נקודת ההמראה נקבעה" + (" (המקום שבו הרחפן עזב את הרצפה)" if floor else " (בגובה 30 ס\"מ)"))
+            elif t == "STATUSTEXT" and "started relative aiding" in m.text:
+                self.pos_hist.clear()   # the EKF restarted its position: older points mean nothing now
+                self.home = None
             if t == "PARAM_VALUE":
                 self.params[m.param_id] = round(float(m.param_value), 6)
                 self.params_dirty = True
@@ -276,6 +302,7 @@ class Drone:
             if armed and not self.was_armed:
                 lp = self.get("LOCAL_POSITION_NED")
                 self.home = None   # set in the air, once the position is real (see below)
+                self.pos_hist.clear(); self.ground_t = 0
             self.was_armed = armed
             phone = self.phone_was_connected and now - self.last_phone < PHONE_TIMEOUT_S
             ground_open = phone and not self.ground_capped
