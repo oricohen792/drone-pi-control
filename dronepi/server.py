@@ -48,7 +48,7 @@ STREAMS = {
 STALE_S = 2.5          # a sensor older than this counts as missing
 TAKEOFF_GUARD_S = 8    # motors started from the phone but not off the ground by then -> stop them
 NOPOS_CLIMB_S = 30   # takeoff without a ground position: slow climb at most this long waiting for one
-NOPOS_RATE = 1.0 / 30  # climb speed until there is a position, m/s (Gal: about 1 m in half a minute)
+NOPOS_RATE = 0.1     # takeoff climb speed, m/s (Gal: 1 m in 10 s), all the way to the takeoff height
 NOPOS_THRUST = 0.20  # GUIDED_NOGPS thrust at the start of the ramp (0.5 = hold height, above = climb)
 NOPOS_THRUST_MAX = 0.65   # the ramp never goes above this
 MODE_GUIDED, MODE_GUIDED_NOGPS = 4, 20
@@ -451,11 +451,24 @@ class Drone:
                 if self._ekf_ok() and rng >= 0.3:
                     if self._set_mode(MODE_GUIDED):
                         self._hold()
-                        self.event("יש מיקום ב-%.1f מ' – עבר ל-GUIDED ומרחף" % rng)
-                        # finish the climb to the takeoff height with a position target
-                        lp = self.get("LOCAL_POSITION_NED")
-                        if lp and rng < self.cfg.takeoff_alt:
-                            self._offset(0, 0, -(self.cfg.takeoff_alt - rng))
+                        self.event("יש מיקום ב-%.1f מ' – עבר ל-GUIDED" % rng)
+                        # finish the climb to the takeoff height at the same slow speed:
+                        # velocity target straight up, then hold
+                        vmask = 0b110111000111    # use velocity only
+                        end = time.time() + (self.cfg.takeoff_alt / max(self.cfg.climb_rate, 0.02)) + 5
+                        while time.time() < end:
+                            ds = self.get("DISTANCE_SENSOR")
+                            h = ds.current_distance / 100.0 if ds else 0.0
+                            if h >= self.cfg.takeoff_alt - 0.05:
+                                break
+                            if self.mode() != "GUIDED" or not self.armed() or time.time() - self.last_move < 0.5:
+                                return             # the pilot took over, or a phone command came in
+                            self.mav.mav.set_position_target_local_ned_send(
+                                0, self.target[0], self.target[1], mavutil.mavlink.MAV_FRAME_LOCAL_NED, vmask,
+                                0, 0, 0, 0, 0, -self.cfg.climb_rate, 0, 0, 0, 0, 0)
+                            time.sleep(0.2)
+                        self._hold()
+                        self.event("מרחף בגובה ההמראה")
                         return
                 # Gal's takeoff: start low, rise quickly to "hold height" (0.5), then add thrust slowly
                 # until the floor sensor shows the drone left the ground; from there follow a slow
@@ -519,6 +532,7 @@ class Drone:
         if cmd == "stop":  # always allowed while the Pi is in control
             if st["mode"] != "GUIDED":
                 return False, "השליטה כרגע בשלט – אין צורך לעצור"
+            self.last_move = time.time()    # also stops a slow takeoff climb in progress
             self._hold()
             self.event("ריחוף במקום")
             return True, "מרחף במקום"
@@ -564,7 +578,7 @@ class Drone:
                 self.guard_id += 1                # the climb replaces the ARM guard
                 threading.Thread(target=self._climb_to_position, daemon=True).start()
                 self.event("המראה מגובה 0 (בלי מיקום) – מטפס עד שיש מיקום")
-                return True, "ממריא לאט – מתחיל ב-%d%% גז, עולה בערך מטר בחצי דקה, ואז מרחף" % round(self.cfg.nopos_thrust * 100)
+                return True, "ממריא לאט – עולה למטר בקצב של מטר ב-%d שניות, ואז מרחף" % round(1 / self.cfg.climb_rate)
             if not st["armed"]:
                 # from the ground: the Pi starts the motors itself (the switch is already on Pi,
                 # so the pilot chose this; switching back to the remote takes over at any moment)
