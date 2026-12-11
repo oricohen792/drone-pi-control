@@ -324,6 +324,20 @@ class Drone:
                        "min_alt": self.cfg.min_alt, "takeoff_alt": self.cfg.takeoff_alt},
         }
 
+    # ---------- flight mode (test mode <-> phone control), switched by the pilot on the phone ----------
+    def set_flight(self, on):
+        """Turn the phone's flight commands on or off. Saved on the Pi, so it survives a restart
+        and a software update. Back to test mode only with the motors off."""
+        on = bool(on)
+        if on == self.cfg.enable_flight:
+            return True, "שליטה מהטלפון פעילה" if on else "מצב בדיקה – הכפתורים מוצגים בלבד"
+        if not on and self.armed():
+            return False, "אפשר לחזור למצב בדיקה רק כשהמנועים כבויים"
+        self.cfg.enable_flight = on
+        save_settings(self.cfg, {"enable_flight": on})
+        self.event("שליטה מהטלפון הופעלה" if on else "חזרה למצב בדיקה")
+        return True, "שליטה מהטלפון פעילה" if on else "מצב בדיקה – הכפתורים מוצגים בלבד"
+
     # ---------- commands ----------
     def phone_poll(self):
         self.last_phone = time.time()
@@ -623,6 +637,11 @@ def make_handler(drone, cfg):
                 ok, msg = drone.command(c, data.get("step"))
                 drone.log_request(c, ok, msg)
                 return self._send(200, {"ok": ok, "msg": msg})
+            if self.path == "/api/flight_mode":
+                drone.phone_poll()
+                ok, msg = drone.set_flight(data.get("on"))
+                drone.log_request("flight_on" if data.get("on") else "flight_off", ok, msg)
+                return self._send(200, {"ok": ok, "msg": msg})
             if self.path == "/api/update":
                 if drone.armed():
                     return self._send(200, {"ok": False, "msg": "אפשר לעדכן אחרי הנחיתה"})
@@ -635,6 +654,28 @@ def make_handler(drone, cfg):
             self._send(404, {"error": "not found"})
 
     return H
+
+
+def settings_path(cfg):
+    return os.path.join(cfg.flights_dir, "settings.json")
+
+
+def load_settings(cfg):
+    try:
+        with open(settings_path(cfg), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(cfg, changes):
+    data = load_settings(cfg)
+    data.update(changes)
+    os.makedirs(cfg.flights_dir, exist_ok=True)
+    tmp = settings_path(cfg) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, settings_path(cfg))
 
 
 def main():
@@ -663,6 +704,10 @@ def main():
     p.add_argument("--pi-name", default="gal", help="name of this drone in the server's request log")
     p.add_argument("--requests-only", action="store_true", help="upload the request log but not the flights")
     cfg = p.parse_args()
+    # the pilot's choice on the phone (test mode / phone control) wins over the command line
+    saved = load_settings(cfg)
+    if "enable_flight" in saved:
+        cfg.enable_flight = bool(saved["enable_flight"])
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s",
                         handlers=[logging.StreamHandler(), logging.FileHandler(cfg.log)])

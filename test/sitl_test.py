@@ -140,6 +140,18 @@ def main():
         r = api("/api/cmd", {"cmd": "takeoff"})
         check("takeoff refused while the switch is on the remote", not r["ok"], r["msg"])
 
+        # test mode <-> phone control from the phone page (saved on the Pi)
+        r = api("/api/flight_mode", {"on": False})
+        s = state()
+        r2 = api("/api/cmd", {"cmd": "arm"})
+        saved = json.load(open(os.path.join(work, "flights", "settings.json")))
+        check("phone switches to test mode: commands refused, saved on the Pi",
+              r["ok"] and not s["flight_enabled"] and not r2["ok"] and "מצב בדיקה" in r2["msg"]
+              and saved.get("enable_flight") is False, "%s / %s" % (r["msg"], r2["msg"]))
+        r = api("/api/flight_mode", {"on": True})
+        s = state()
+        check("phone turns phone control back on", r["ok"] and s["flight_enabled"], r["msg"])
+
         # the pilot arms and takes off by hand in ALT_HOLD (the Pi never arms)
         for _ in range(8):  # SITL refuses for the first seconds ("Accels inconsistent")
             sticks["arm"] = True
