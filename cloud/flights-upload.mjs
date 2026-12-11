@@ -2,8 +2,12 @@
 // in the flights player (robot.16-76-185-174.sslip.io/flights.html). Node 24, no dependencies.
 // Listens on 127.0.0.1:3410 behind Caddy.
 //
-//   POST /api/flights/upload?id=gal-YYYYMMDD-HHMMSS   body: tar.gz of one flightlog-v1 folder named <id>/
-//        header X-Flight-Key: <key>                     -> {ok, id, flights}
+//   POST /api/flights/upload?id=gal-YYYYMMDD-HHMMSS   body: tar.gz of a folder named <id>/ holding raw.tlog
+//        header X-Flight-Key: <key>                     (+ params.json, pi.log)  -> {ok, id, flights}
+//
+// The Pi sends only what it recorded. Everything else (charts, events, summary, route) is made HERE from
+// raw.tlog by flightlog.py, so a better converter needs no update on the drone:
+//   node flights-upload.mjs --reconvert      rebuilds every stored session from its raw.tlog
 //   GET  /api/flights/health                           -> {ok}
 //
 // The folder lands in FLIGHTS_DIR/<id>/ and index.json is rebuilt (same rules as
@@ -20,6 +24,23 @@ const KEY = process.env.FLIGHT_KEY || 'drone-pi-upload';
 const MAX = 300 * 1024 * 1024;
 const REQ_DIR = process.env.REQ_DIR || '/var/lib/drone-pi-requests';
 const ID_RE = /^gal-[0-9]{8}-[0-9]{6}(-ground)?$/;   // only drone-pi flights and ground checks; never overwrites the dataset flights
+
+// the converter: the same flightlog.py as in the repo (dronepi/flightlog.py), run with a Python that has pymavlink
+const PY = process.env.CONVERT_PY || '/opt/drone-pi-sim/venv/bin/python';
+const SCRIPT = process.env.CONVERT_SCRIPT || path.join(path.dirname(new URL(import.meta.url).pathname), 'flightlog.py');
+const KEEP = ['params.json', 'pi.log'];     // files the Pi sent that are kept as they are
+
+// raw.tlog (+ the Pi's extra files in `from`) -> a finished flight folder; returns its path
+function convertRaw(work, id, raw, from) {
+  const tl = path.join(work, id.slice(4) + '.tlog');          // the converter names the flight after the file
+  fs.copyFileSync(raw, tl);
+  const out = path.join(work, 'out', id);
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  try { execFileSync(PY, [SCRIPT, tl, '--out', out], { timeout: 180000, stdio: ['ignore', 'pipe', 'pipe'] }); }
+  catch (e) { const msg = String(e.stderr || e.message).trim().split('\n').pop(); const err = new Error(msg); err.skip = /empty log/.test(msg); throw err; }
+  for (const k of KEEP) if (fs.existsSync(path.join(from, k))) fs.copyFileSync(path.join(from, k), path.join(out, k));
+  return out;
+}
 
 function buildIndex(write = true) {
   const metas = [];
@@ -52,6 +73,25 @@ function buildIndex(write = true) {
 // check mode: FLIGHTS_DIR=... node flights-upload.mjs --print-index  (prints what index.json would be, writes nothing)
 if (process.argv.includes('--print-index')) {
   console.log(JSON.stringify({ flights: buildIndex(false) }, null, 1));
+  process.exit(0);
+}
+
+// rebuild every stored session from its raw.tlog with the current converter
+if (process.argv.includes('--reconvert')) {
+  let ok = 0, bad = 0;
+  for (const id of fs.readdirSync(DIR).sort()) {
+    const dst = path.join(DIR, id), raw = path.join(dst, 'raw.tlog');
+    if (!ID_RE.test(id) || !fs.existsSync(raw)) continue;
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'reconv-'));
+    try {
+      const out = convertRaw(work, id, raw, dst);
+      for (const f of fs.readdirSync(out)) fs.copyFileSync(path.join(out, f), path.join(dst, f));
+      ok++;
+    } catch (e) { bad++; console.error('reconvert failed', id, e.message); }
+    finally { fs.rmSync(work, { recursive: true, force: true }); }
+  }
+  execFileSync('chmod', ['-R', 'a+rX', DIR]);
+  console.log('reconverted', ok, 'failed', bad, 'index', buildIndex());
   process.exit(0);
 }
 
@@ -134,7 +174,9 @@ http.createServer((req, res) => {
       const tgz = path.join(work, 'f.tgz');
       fs.writeFileSync(tgz, Buffer.concat(parts));
       execFileSync('tar', ['-xzf', tgz, '-C', work, '--no-same-owner', '--no-same-permissions', id]);
-      const src = path.join(work, id);
+      let src = path.join(work, id);
+      // the recording itself is all we need: convert it here (also when an older Pi version sent its own conversion)
+      if (fs.existsSync(path.join(src, 'raw.tlog'))) src = convertRaw(work, id, path.join(src, 'raw.tlog'), src);
       const meta = JSON.parse(fs.readFileSync(path.join(src, 'meta.json'), 'utf8'));
       if (meta.id !== id) throw new Error('meta id mismatch');
       const dst = path.join(DIR, id);
@@ -146,7 +188,7 @@ http.createServer((req, res) => {
       json(res, 200, { ok: true, id, flights: count });
     } catch (e) {
       console.error('upload failed', id, e.message);
-      json(res, 400, { ok: false, error: e.message });
+      json(res, e.skip ? 200 : 400, { ok: false, skip: !!e.skip, error: e.message });   // skip: nothing in this recording, don't send it again
     } finally {
       fs.rmSync(work, { recursive: true, force: true });
     }

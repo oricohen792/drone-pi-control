@@ -871,7 +871,10 @@ def add_extras(cfg, tlog, out):
 
 
 def uploader(drone, cfg):
-    """After a flight: convert each finished .tlog and post it to the black-box server.
+    """After a flight: post each finished .tlog to the black-box server, as recorded.
+
+    The Pi sends only what it recorded (raw.tlog, the FC parameters, its own log). Charts, events
+    and the summary are made on the server from the recording, so improving them needs no update here.
 
     Runs forever; a flight is retried every minute until the Pi has internet
     (e.g. back on the home Wi-Fi). Uploaded files get a '<name>.uploaded' marker.
@@ -879,7 +882,6 @@ def uploader(drone, cfg):
     import tarfile
     import tempfile
     import urllib.request
-    import flightlog
     while True:
         time.sleep(30)
         if not cfg.upload_url:
@@ -900,7 +902,10 @@ def uploader(drone, cfg):
             fid = "gal-" + name[:-5]
             try:
                 with tempfile.TemporaryDirectory() as work:
-                    flightlog.convert(src, os.path.join(work, fid))
+                    if os.path.getsize(src) < 100:
+                        raise ValueError("empty log")
+                    os.makedirs(os.path.join(work, fid))
+                    shutil.copy(src, os.path.join(work, fid, "raw.tlog"))
                     add_extras(cfg, src, os.path.join(work, fid))
                     tgz = os.path.join(work, fid + ".tgz")
                     with tarfile.open(tgz, "w:gz") as tf:
@@ -915,6 +920,8 @@ def uploader(drone, cfg):
                 if res.get("ok"):
                     open(src + ".uploaded", "w").write(time.strftime("%Y-%m-%d %H:%M:%S"))
                     drone.event("טיסה %s עלתה לשרת" % fid)
+                elif res.get("skip"):    # the server found nothing in it
+                    open(src + ".uploaded", "w").write("skipped: %s" % res.get("error"))
             except ValueError as e:  # empty/unreadable log: mark so we don't retry forever
                 open(src + ".uploaded", "w").write("skipped: %s" % e)
             except Exception as e:
