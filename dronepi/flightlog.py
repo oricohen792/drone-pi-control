@@ -37,7 +37,10 @@ CHANNELS = {
     "tgt.roll": ("Roll target", "deg", "att_target"), "tgt.pitch": ("Pitch target", "deg", "att_target"),
     "tgt.yaw": ("Yaw target", "deg", "att_target"), "cmd.yaw": ("Yaw the Pi commanded", "deg", "att_target"),
     "flow.q": ("Flow quality", "0-255", "flow_q"),
-    "flow.x": ("Flow X", "m/s", "flow"), "flow.y": ("Flow Y", "m/s", "flow"),
+    # ArduPilot's OPTICAL_FLOW message (GCS_Common.cpp send_opticalflow): flow_rate_x/y = what the sensor saw (rad/s),
+    # flow_comp_m_x/y = that minus the drone's own rotation from the gyro (rad/s too, despite the field's name)
+    "flow.x": ("Flow X (rotation removed)", "rad/s", "flow"), "flow.y": ("Flow Y (rotation removed)", "rad/s", "flow"),
+    "flow.raw.x": ("Flow X (as the sensor saw it)", "rad/s", "flow_raw"), "flow.raw.y": ("Flow Y (as the sensor saw it)", "rad/s", "flow_raw"),
     "vibe.x": ("Vibration X", "m/s2", "vibe"), "vibe.y": ("Vibration Y", "m/s2", "vibe"), "vibe.z": ("Vibration Z", "m/s2", "vibe"),
     "ekf.pos": ("EKF has horizontal position", "0/1", "ekf"), "armed": ("Motors armed", "0/1", "ekf"),
 }
@@ -131,6 +134,7 @@ def convert(tlog, out, vehicle="Gal's drone (ArduPilot + Raspberry Pi 5)"):
             add("cmd.thrust", t, m.thrust * 100); add("cmd.yaw", t, _quat_euler(m.q)[2])
         elif typ == "OPTICAL_FLOW":
             add("flow.q", t, m.quality); add("flow.x", t, m.flow_comp_m_x); add("flow.y", t, m.flow_comp_m_y)
+            add("flow.raw.x", t, m.flow_rate_x); add("flow.raw.y", t, m.flow_rate_y)
         elif typ == "VIBRATION":
             add("vibe.x", t, m.vibration_x); add("vibe.y", t, m.vibration_y); add("vibe.z", t, m.vibration_z)
         elif typ == "EKF_STATUS_REPORT":
