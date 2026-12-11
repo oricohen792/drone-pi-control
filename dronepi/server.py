@@ -86,6 +86,7 @@ class Drone:
         self.climbing = False # takeoff from height 0 in progress
         self.check_version_now = False
         self.wifi = {}        # {active, hotspot, on_hotspot}, kept current by a watcher thread
+        self.cloud = {}       # last report to the black-box server: {ok, at, msg}
 
     # ---------- link ----------
     def connect(self):
@@ -335,6 +336,7 @@ class Drone:
             "requests": list(self.requests),
             "version": self.version,
             "wifi": self.wifi,
+            "cloud": self.cloud,
             "home": [round(self.home[0], 2), round(self.home[1], 2)] if self.home else None,
             "limits": {"step": self.cfg.step, "long_step": self.cfg.long_step, "max_alt": self.cfg.max_alt,
                        "min_alt": self.cfg.min_alt, "takeoff_alt": self.cfg.takeoff_alt},
@@ -859,7 +861,9 @@ def status_reporter(drone, cfg):
             req = urllib.request.Request(url, data=body, method="POST",
                                          headers={"X-Flight-Key": cfg.upload_key, "Content-Type": "application/json"})
             urllib.request.urlopen(req, timeout=10).read()
+            drone.cloud = {"ok": True, "at": time.strftime("%H:%M"), "msg": ""}
         except Exception as e:
+            drone.cloud = {"ok": False, "at": time.strftime("%H:%M"), "msg": str(e)[:140]}
             log.info("status report later: %s", e)
         time.sleep(STATUS_REPORT_S)
 
