@@ -47,6 +47,7 @@ STREAMS = {
 STALE_S = 2.5          # a sensor older than this counts as missing
 TAKEOFF_GUARD_S = 8    # motors started from the phone but not off the ground by then -> stop them
 ARM_GUARD_S = 10     # motors idling on the ground after ARM, waiting for the takeoff press
+VERSION_CHECK_S = 300   # how often the Pi asks GitHub whether a newer version exists
 GROUND_REC_MAX_S = 600  # a ground check recording (phone connected, motors off) stops after 10 min
 PHONE_TIMEOUT_S = 1.5  # no poll from the phone for this long = disconnected
 
@@ -74,6 +75,7 @@ class Drone:
         self.ground_capped = False
         self.home = None      # takeoff point (local x, y), set when the drone arms
         self.guard_id = 0     # newest motors-on-the-ground guard
+        self.version = {}     # {current, latest, behind, what, checked} from version_checker
 
     # ---------- link ----------
     def connect(self):
@@ -319,6 +321,7 @@ class Drone:
             "checks": [{"id": i, "name": n, "ok": ok, "text": t} for i, n, ok, t in checks],
             "statustext": list(self.statustext), "events": list(self.events),
             "requests": list(self.requests),
+            "version": self.version,
             "home": [round(self.home[0], 2), round(self.home[1], 2)] if self.home else None,
             "limits": {"step": self.cfg.step, "long_step": self.cfg.long_step, "max_alt": self.cfg.max_alt,
                        "min_alt": self.cfg.min_alt, "takeoff_alt": self.cfg.takeoff_alt},
@@ -656,6 +659,35 @@ def make_handler(drone, cfg):
     return H
 
 
+def git(*args, timeout=30):
+    r = subprocess.run(["git", "-C", os.path.dirname(HERE)] + list(args),
+                       capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip()[-200:])
+    return r.stdout.strip()
+
+
+def version_checker(drone, cfg):
+    """Every few minutes (never while the motors run): fetch GitHub and tell the page whether
+    the "עדכון תוכנה" button would bring a newer version. Nothing is installed here."""
+    time.sleep(5)
+    while True:
+        if not drone.armed():
+            try:
+                cur = git("rev-parse", "--short", "HEAD")
+                git("fetch", "--quiet", "origin")
+                upstream = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+                behind = int(git("rev-list", "--count", "HEAD.." + upstream))
+                latest = git("rev-parse", "--short", upstream)
+                what = git("log", "-1", "--format=%s", upstream)[:90] if behind else ""
+                drone.version = {"current": cur, "latest": latest, "behind": behind, "what": what,
+                                 "checked": time.strftime("%H:%M")}
+            except Exception as e:  # no internet / not a git checkout: say nothing new
+                drone.version = dict(drone.version, error=str(e)[:120], checked=time.strftime("%H:%M"))
+                log.info("version check: %s", e)
+        time.sleep(VERSION_CHECK_S)
+
+
 def settings_path(cfg):
     return os.path.join(cfg.flights_dir, "settings.json")
 
@@ -729,6 +761,7 @@ def main():
 
     threading.Thread(target=link, daemon=True).start()
     threading.Thread(target=uploader, args=(drone, cfg), daemon=True).start()
+    threading.Thread(target=version_checker, args=(drone, cfg), daemon=True).start()
     srv = ThreadingHTTPServer((cfg.bind, cfg.port), make_handler(drone, cfg))
     log.info("http on :%d", cfg.port)
     srv.serve_forever()

@@ -32,6 +32,9 @@
   #arm small { display:block; font-size:12px; font-weight:400; opacity:.85; }
   #arm .fill { position:absolute; inset:0; width:0; background:#ffffff33; pointer-events:none; }
   #flightMode { background:none; color:var(--mute); font-weight:400; font-size:14px; text-decoration:underline; }
+  #newVer { background:#f0b429; color:#1a1a1a; padding:14px 8px; font-size:19px; display:none; }
+  #newVer small { display:block; font-size:13px; font-weight:400; margin-top:3px; }
+  #verInfo { color:var(--mute); font-size:12px; text-align:center; }
   #land { background:var(--warn); padding:20px 6px; font-size:21px; }
   .pad { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
   .pad button { background:var(--btn); padding:20px 4px; font-size:20px; }
@@ -58,6 +61,7 @@
 <main>
   <div id="status"><span id="dot"></span><span id="state">לא מחובר</span></div>
   <div id="sub"></div>
+  <button id="newVer" onclick="update()">⬆ יש גרסה חדשה לשלט – לחץ כאן לעדכון<small id="newVerWhat"></small></button>
   <button id="connect" onclick="toggleConnect()">התחבר</button>
 
   <button id="arm"><span class="fill" id="afill"></span><span id="armT">התנע מנועים (ARM)</span><small id="armS">החזק 2 שניות</small></button>
@@ -89,6 +93,7 @@
     <div id="log"><div class="empty">עוד לא נשלחו בקשות</div></div>
   </div>
   <button id="flightMode" onclick="toggleFlight()"></button>
+  <div id="verInfo"></div>
   <button id="update" onclick="update()" style="background:none;color:var(--mute);font-weight:400;font-size:14px;text-decoration:underline">עדכון תוכנה</button>
 </main>
 <div id="toast"></div>
@@ -176,7 +181,13 @@ function toggleFlight(){
 }
 async function update(){
   if (!confirm('לעדכן את התוכנה? (הרחפן צריך אינטרנט)')) return;
-  try { const r = await fetch('/api/update',{method:'POST'}); const j = await r.json(); toast((j.ok?'✓ ':'ℹ️ ')+j.msg); }
+  try {
+    const r = await fetch('/api/update',{method:'POST'}); const j = await r.json(); toast((j.ok?'✓ ':'ℹ️ ')+j.msg);
+    if (j.ok && j.msg !== 'אין שינוי' && !/Already up to date/i.test(j.msg)) {
+      setTimeout(() => toast('מעדכן... הדף ייטען מחדש בעוד כמה שניות'), 2500);
+      setTimeout(() => location.reload(), 12000);   // the Pi restarts with the new version
+    }
+  }
   catch(e){ toast('הקשר עם הרחפן לא זמין כרגע'); }
 }
 
@@ -202,6 +213,13 @@ function render(){
   const locked = fcOk && !st.flight_enabled;
   $('flightMode').textContent = locked ? 'ביטול מצב בדיקה – חזרה לשליטה מהטלפון' : 'נעילה למצב בדיקה (הכפתורים מוצגים בלבד)';
   $('flightMode').disabled = !fcOk || !!(st.flight_enabled && st.armed);
+  // newer version on GitHub? (the Pi checks every few minutes; "עדכון תוכנה" brings it)
+  const v = (st && st.version) || {};
+  const behind = linkOk && v.behind > 0;
+  $('newVer').style.display = behind ? 'block' : 'none';
+  if (behind) $('newVerWhat').textContent = (v.behind === 1 ? 'שינוי אחד' : v.behind + ' שינויים') + ' מאז הגרסה שלך' + (st.armed ? ' · אפשר לעדכן אחרי הנחיתה' : '');
+  $('verInfo').textContent = !linkOk || !v.current ? '' :
+    'גרסה ' + v.current + (v.behind > 0 ? ' · יש חדשה: ' + v.latest : v.behind === 0 ? ' · מעודכנת (נבדק ב-' + v.checked + ')' : '');
   $('arm').disabled = !(fcOk && st.can_takeoff && (idle || !st.armed));
   $('alt').textContent = 'גובה ' + (fcOk && st.alt!=null ? st.alt.toFixed(1)+" מ'" : '—');
   if (st && st.limits) {
