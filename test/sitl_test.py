@@ -58,6 +58,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--arducopter", default=os.path.expanduser("~/ardupilot/build/sitl/bin/arducopter"))
     p.add_argument("--defaults", default=os.path.expanduser("~/ardupilot/Tools/autotest/default_params/copter.parm"))
+    p.add_argument("--quick", action="store_true", help="only stage 0 and the height-0 takeoff (about 1.5 min)")
     args = p.parse_args()
 
     work = tempfile.mkdtemp(prefix="dronepi-sitl-")
@@ -78,7 +79,7 @@ def main():
         srv = subprocess.Popen(
             [sys.executable, os.path.join(ROOT, "dronepi", "server.py"),
              "--device", "tcp:127.0.0.1:5762", "--port", str(PORT), "--restart-cmd", "",
-             "--log", os.path.join(work, "server.log"), "--enable-flight", "--nopos-thrust", "0.62",
+             "--log", os.path.join(work, "server.log"), "--enable-flight",
              "--flights-dir", os.path.join(work, "flights"), "--upload-url", ""],
             stdout=open(os.path.join(work, "server.out"), "w"), stderr=subprocess.STDOUT)
         procs.append(srv)
@@ -131,208 +132,212 @@ def main():
         check("stage0: baro/range/flow/battery readable",
               all(c["ok"] for c in s["checks"] if c["id"] in ("baro", "range", "flow", "battery")))
 
-        # switch on manual (ALT_HOLD): flight commands must be refused
-        for _ in range(10):
-            rc(1100); time.sleep(0.2)
-        s = wait(lambda s: s["mode"] == "ALT_HOLD", 10)
-        r = api("/api/cmd", {"cmd": "up"})
-        check("refuse commands when switch is not on GUIDED", s["mode"] == "ALT_HOLD" and not r["ok"], r["msg"])
-        r = api("/api/cmd", {"cmd": "takeoff"})
-        check("takeoff refused while the switch is on the remote", not r["ok"], r["msg"])
-
-        # test mode <-> phone control from the phone page (saved on the Pi)
-        r = api("/api/flight_mode", {"on": False})
-        s = state()
-        r2 = api("/api/cmd", {"cmd": "arm"})
-        saved = json.load(open(os.path.join(work, "flights", "settings.json")))
-        check("phone switches to test mode: commands refused, saved on the Pi",
-              r["ok"] and not s["flight_enabled"] and not r2["ok"] and "מצב בדיקה" in r2["msg"]
-              and saved.get("enable_flight") is False, "%s / %s" % (r["msg"], r2["msg"]))
-        r = api("/api/flight_mode", {"on": True})
-        s = state()
-        check("phone turns phone control back on", r["ok"] and s["flight_enabled"], r["msg"])
-
-        # the pilot arms and takes off by hand in ALT_HOLD (the Pi never arms)
-        for _ in range(8):  # SITL refuses for the first seconds ("Accels inconsistent")
-            sticks["arm"] = True
-            s = wait(lambda s: s["armed"], 4)
-            if s["armed"]:
-                break
-        check("pilot armed (ALT_HOLD)", s["armed"])
-        end = time.time() + 20
-        while time.time() < end:
-            rc(1100, 1750); time.sleep(0.2)
-            a = state()["alt"]
-            if a is not None and a > 1.2:
-                break
-        for _ in range(10):
-            rc(1100, 1500); time.sleep(0.2)
-        s = state()
-        check("pilot climbed by hand", s["alt"] and s["alt"] > 1.0, "alt=%s" % s["alt"])
-
-        # in the air, flow gives the EKF a position
-        s = wait(lambda s: s["checks"][6]["ok"], 30)
-        check("EKF has position from optical flow in the air", s["checks"][6]["ok"], s["checks"][6]["text"])
-
-        # pilot flips the switch to GUIDED: the Pi is now in control
-        for _ in range(10):
-            rc(1800, 1500); time.sleep(0.2)
-        s = wait(lambda s: s["mode"] == "GUIDED", 10)
-        check("mode GUIDED after switch", s["mode"] == "GUIDED" and s["can_fly"], "; ".join(s["why_not"]))
-        r = api("/api/cmd", {"cmd": "takeoff"})
-        check("takeoff refused while already flying", not r["ok"], r["msg"])
-        time.sleep(3)
-
-        for cmd, idx, sign in (("right", 1, +1), ("forward", 0, +1)):
-            before = state()["pos"]
-            r = api("/api/cmd", {"cmd": cmd})
-            after = settle()
-            moved = (after[idx] - before[idx]) * sign
-            # yaw 0 at home: forward = +x (north), right = +y (east)
-            check("%s moves ~0.5 m" % cmd, r["ok"] and 0.3 < moved < 0.8,
-                  "moved %.2f m (%s -> %s)" % (moved, before, after))
-
-        before = state()["pos"]
-        r = api("/api/cmd", {"cmd": "forward", "step": 2.0})
-        after = settle()
-        moved = after[0] - before[0]
-        check("long step: forward moves ~2 m", r["ok"] and 1.2 < moved < 2.6, "moved %.2f m" % moved)
-        r = api("/api/cmd", {"cmd": "forward", "step": 9})
-        after2 = settle()
-        check("odd step size falls back to 0.5 m", r["ok"] and 0.3 < after2[0] - after[0] < 0.8,
-              "moved %.2f m" % (after2[0] - after[0]))
-
-        s = state()
-        r = api("/api/cmd", {"cmd": "home"})
-        after = settle(25)
-        home = s["home"]
-        off = math.hypot(after[0] - home[0], after[1] - home[1])
-        dist = math.hypot(s["pos"][0] - home[0], s["pos"][1] - home[1])
-        # SITL's simulated flow stops every move ~20-25% short (the 0.5 m steps too), so judge it relative
-        check("home flies back to the takeoff point", r["ok"] and off < max(0.4, 0.35 * dist) and abs(after[2] - s["pos"][2]) < 0.3,
-              "%s, %.2f m from home %s, alt %.2f -> %.2f" % (r["msg"], off, home, s["pos"][2], after[2]))
-
-        a0 = state()["alt"]
-        r = api("/api/cmd", {"cmd": "up"})
-        time.sleep(5)
-        a1 = state()["alt"]
-        check("up climbs ~0.5 m", r["ok"] and 0.3 < a1 - a0 < 0.8, "%.2f -> %.2f" % (a0, a1))
-
-        y0 = state()["att"][2]
-        r = api("/api/cmd", {"cmd": "yaw_right"})
-        time.sleep(5)
-        y1 = state()["att"][2]
-        turn = (y1 - y0 + 180) % 360 - 180
-        check("yaw_right turns ~30° clockwise", r["ok"] and 20 < turn < 40, "%.1f° -> %.1f° (%.1f°)" % (y0, y1, turn))
-        r = api("/api/cmd", {"cmd": "yaw_left"})
-        time.sleep(5)
-        y2 = state()["att"][2]
-        back = (y2 - y1 + 180) % 360 - 180
-        check("yaw_left turns ~30° back", r["ok"] and -40 < back < -20, "%.1f°" % back)
-
-        refused, lowest = None, None
-        for _ in range(8):  # step down until the min-altitude guard refuses
-            r = api("/api/cmd", {"cmd": "down"})
-            if not r["ok"]:
-                refused = r
-                break
-            time.sleep(5)
-            lowest = state()["alt"]
-        check("down refused below min alt (0.5 m)", refused is not None and "הנמוך ביותר" in refused["msg"]
-              and (lowest is None or lowest >= 0.45), "lowest %.2f m · %s" % (lowest or -1, refused and refused["msg"]))
-        r = api("/api/cmd", {"cmd": "up"}); time.sleep(5)
-
-        # phone disconnect: stop polling for 3 s while moving -> one hold, no landing
-        r = api("/api/cmd", {"cmd": "forward"})
-        time.sleep(3)  # nothing polls the server now
-        s = state()
-        check("phone disconnect -> one hold, still GUIDED and flying",
-              s["mode"] == "GUIDED" and s["alt"] > 0.4 and any("מרחף במקום" in e for e in s["events"]),
-              s["events"][-2] if len(s["events"]) > 1 else "")
-
-        # pilot takes back control with the switch: Pi commands refused at once
-        for _ in range(5):
-            rc(1100, 1500); time.sleep(0.2)
-        s = wait(lambda s: s["mode"] == "ALT_HOLD", 5)
-        r = api("/api/cmd", {"cmd": "right"})
-        check("switch back to manual -> Pi refused", s["mode"] == "ALT_HOLD" and not r["ok"], r["msg"])
-
-        for _ in range(5):
-            rc(1800); time.sleep(0.2)
-        wait(lambda s: s["mode"] == "GUIDED", 5)
-        r = api("/api/cmd", {"cmd": "land"})
-        s = wait(lambda s: not s["armed"] or (s["alt"] is not None and s["alt"] < 0.1), 40)
-        check("land", r["ok"] and (s["alt"] is None or s["alt"] < 0.2), "alt=%s mode=%s" % (s["alt"], s["mode"]))
-
-        # black box: the flight was recorded and converts for the flights player
-        s = wait(lambda s: not s["armed"], 20)
-        time.sleep(14)  # recording closes 10 s after disarm
         fdir = os.path.join(work, "flights")
-        tlogs = sorted(f for f in os.listdir(fdir) if f.endswith(".tlog") and not f.endswith("-ground.tlog")) \
-            if os.path.isdir(fdir) else []
-        check("black box: one flight .tlog recorded", len(tlogs) == 1, str(tlogs))  # (before the phone-takeoff flight)
-        if tlogs:
-            sys.path.insert(0, os.path.join(ROOT, "dronepi"))
-            import flightlog
-            out = os.path.join(work, "converted")
-            meta = flightlog.convert(os.path.join(fdir, tlogs[0]), out)
-            keys = {c["key"] for c in meta["channels"]}
-            ev = json.load(open(os.path.join(out, "events.json"), encoding="utf-8"))["events"]
-            check("black box converts: path, alt, range, att + Pi commands",
-                  {"pos.x", "alt", "range.down", "att.roll"} <= keys and "paths" in meta["extras"]
-                  and any(e[1].startswith("PI: ") for e in ev),
-                  "%.0f s, %d channels, %d events" % (meta["duration_s"], len(keys), len(ev)))
+        sys.path.insert(0, os.path.join(ROOT, "dronepi"))
+        import flightlog
+        if not args.quick:
+            # switch on manual (ALT_HOLD): flight commands must be refused
+            for _ in range(10):
+                rc(1100); time.sleep(0.2)
+            s = wait(lambda s: s["mode"] == "ALT_HOLD", 10)
+            r = api("/api/cmd", {"cmd": "up"})
+            check("refuse commands when switch is not on GUIDED", s["mode"] == "ALT_HOLD" and not r["ok"], r["msg"])
+            r = api("/api/cmd", {"cmd": "takeoff"})
+            check("takeoff refused while the switch is on the remote", not r["ok"], r["msg"])
 
-        # takeoff from the phone, from the ground: switch on Pi, motors off, long-press takeoff.
-        # Either it takes off (the EKF kept a position on the ground) or it is refused and the
-        # motors are not left running on the ground.
-        for _ in range(5):
-            rc(1100, 1000); time.sleep(0.2)
-        for _ in range(5):
-            rc(1800, 1000); time.sleep(0.2)
-        s = wait(lambda s: s["mode"] == "GUIDED", 10)
+            # test mode <-> phone control from the phone page (saved on the Pi)
+            r = api("/api/flight_mode", {"on": False})
+            s = state()
+            r2 = api("/api/cmd", {"cmd": "arm"})
+            saved = json.load(open(os.path.join(work, "flights", "settings.json")))
+            check("phone switches to test mode: commands refused, saved on the Pi",
+                  r["ok"] and not s["flight_enabled"] and not r2["ok"] and "מצב בדיקה" in r2["msg"]
+                  and saved.get("enable_flight") is False, "%s / %s" % (r["msg"], r2["msg"]))
+            r = api("/api/flight_mode", {"on": True})
+            s = state()
+            check("phone turns phone control back on", r["ok"] and s["flight_enabled"], r["msg"])
 
-        # ARM button: motors on, then DISARM (one tap) turns them off
-        r = api("/api/cmd", {"cmd": "arm"})
-        s = wait(lambda s: s["armed"], 5)
-        check("ARM from the phone: motors start on the ground", r["ok"] and s["armed"] and s["landed"], r["msg"])
-        r = api("/api/cmd", {"cmd": "disarm"})
-        s = wait(lambda s: not s["armed"], 5)
-        check("DISARM from the phone: motors stop", r["ok"] and not s["armed"], r["msg"])
-        # ARM and no takeoff: the motors do not keep running on the ground
-        r = api("/api/cmd", {"cmd": "arm"})
-        t0 = time.time()
-        s = wait(lambda s: not s["armed"], 25)
-        check("ARM without takeoff: motors stop by themselves", r["ok"] and not s["armed"],
-              "stopped after %.0f s" % (time.time() - t0))
-        # ARM, then takeoff (Gal's order)
-        r = api("/api/cmd", {"cmd": "arm"})
-        s = wait(lambda s: s["armed"], 5)
-        time.sleep(3)
-        r2 = api("/api/cmd", {"cmd": "takeoff"})
-        s = wait(lambda s: s["alt"] is not None and s["alt"] > 0.7, 20)
-        check("ARM then takeoff: climbs to ~1 m", r["ok"] and r2["ok"] and s["armed"] and 0.7 < s["alt"] < 1.4,
-              "%s / %s, alt=%s" % (r["msg"], r2["msg"], s["alt"]))
-        r = api("/api/cmd", {"cmd": "disarm"})
-        check("DISARM refused in the air", not r["ok"] and s["armed"], r["msg"])
-        api("/api/cmd", {"cmd": "land"})
-        s = wait(lambda s: not s["armed"], 40)
-        check("land after ARM+takeoff", not s["armed"])
-        for _ in range(5):
-            rc(1100, 1000); time.sleep(0.2)
-        for _ in range(5):
-            rc(1800, 1000); time.sleep(0.2)
-        s = wait(lambda s: s["mode"] == "GUIDED", 10)
+            # the pilot arms and takes off by hand in ALT_HOLD (the Pi never arms)
+            for _ in range(8):  # SITL refuses for the first seconds ("Accels inconsistent")
+                sticks["arm"] = True
+                s = wait(lambda s: s["armed"], 4)
+                if s["armed"]:
+                    break
+            check("pilot armed (ALT_HOLD)", s["armed"])
+            end = time.time() + 20
+            while time.time() < end:
+                rc(1100, 1750); time.sleep(0.2)
+                a = state()["alt"]
+                if a is not None and a > 1.2:
+                    break
+            for _ in range(10):
+                rc(1100, 1500); time.sleep(0.2)
+            s = state()
+            check("pilot climbed by hand", s["alt"] and s["alt"] > 1.0, "alt=%s" % s["alt"])
 
-        # takeoff in one press (the motors start by themselves)
-        r = api("/api/cmd", {"cmd": "takeoff"})
-        print("   phone takeoff from the ground:", r)
-        s = wait(lambda s: s["alt"] is not None and s["alt"] > 0.7, 20)
-        check("phone takeoff from the ground: motors start, climbs to ~1 m",
-              r["ok"] and s["armed"] and 0.7 < s["alt"] < 1.4, "%s, alt=%s" % (r["msg"], s["alt"]))
-        api("/api/cmd", {"cmd": "land"})
-        s = wait(lambda s: not s["armed"], 40)
-        check("land after phone takeoff", not s["armed"])
+            # in the air, flow gives the EKF a position
+            s = wait(lambda s: s["checks"][6]["ok"], 30)
+            check("EKF has position from optical flow in the air", s["checks"][6]["ok"], s["checks"][6]["text"])
+
+            # pilot flips the switch to GUIDED: the Pi is now in control
+            for _ in range(10):
+                rc(1800, 1500); time.sleep(0.2)
+            s = wait(lambda s: s["mode"] == "GUIDED", 10)
+            check("mode GUIDED after switch", s["mode"] == "GUIDED" and s["can_fly"], "; ".join(s["why_not"]))
+            r = api("/api/cmd", {"cmd": "takeoff"})
+            check("takeoff refused while already flying", not r["ok"], r["msg"])
+            time.sleep(3)
+
+            for cmd, idx, sign in (("right", 1, +1), ("forward", 0, +1)):
+                before = state()["pos"]
+                r = api("/api/cmd", {"cmd": cmd})
+                after = settle()
+                moved = (after[idx] - before[idx]) * sign
+                # yaw 0 at home: forward = +x (north), right = +y (east)
+                check("%s moves ~0.5 m" % cmd, r["ok"] and 0.3 < moved < 0.8,
+                      "moved %.2f m (%s -> %s)" % (moved, before, after))
+
+            before = state()["pos"]
+            r = api("/api/cmd", {"cmd": "forward", "step": 2.0})
+            after = settle()
+            moved = after[0] - before[0]
+            check("long step: forward moves ~2 m", r["ok"] and 1.2 < moved < 2.6, "moved %.2f m" % moved)
+            r = api("/api/cmd", {"cmd": "forward", "step": 9})
+            after2 = settle()
+            check("odd step size falls back to 0.5 m", r["ok"] and 0.3 < after2[0] - after[0] < 0.8,
+                  "moved %.2f m" % (after2[0] - after[0]))
+
+            s = state()
+            r = api("/api/cmd", {"cmd": "home"})
+            after = settle(25)
+            home = s["home"]
+            off = math.hypot(after[0] - home[0], after[1] - home[1])
+            dist = math.hypot(s["pos"][0] - home[0], s["pos"][1] - home[1])
+            # SITL's simulated flow stops every move ~20-25% short (the 0.5 m steps too), so judge it relative
+            check("home flies back to the takeoff point", r["ok"] and off < max(0.4, 0.35 * dist) and abs(after[2] - s["pos"][2]) < 0.3,
+                  "%s, %.2f m from home %s, alt %.2f -> %.2f" % (r["msg"], off, home, s["pos"][2], after[2]))
+
+            a0 = state()["alt"]
+            r = api("/api/cmd", {"cmd": "up"})
+            time.sleep(5)
+            a1 = state()["alt"]
+            check("up climbs ~0.5 m", r["ok"] and 0.3 < a1 - a0 < 0.8, "%.2f -> %.2f" % (a0, a1))
+
+            y0 = state()["att"][2]
+            r = api("/api/cmd", {"cmd": "yaw_right"})
+            time.sleep(5)
+            y1 = state()["att"][2]
+            turn = (y1 - y0 + 180) % 360 - 180
+            check("yaw_right turns ~30° clockwise", r["ok"] and 20 < turn < 40, "%.1f° -> %.1f° (%.1f°)" % (y0, y1, turn))
+            r = api("/api/cmd", {"cmd": "yaw_left"})
+            time.sleep(5)
+            y2 = state()["att"][2]
+            back = (y2 - y1 + 180) % 360 - 180
+            check("yaw_left turns ~30° back", r["ok"] and -40 < back < -20, "%.1f°" % back)
+
+            refused, lowest = None, None
+            for _ in range(8):  # step down until the min-altitude guard refuses
+                r = api("/api/cmd", {"cmd": "down"})
+                if not r["ok"]:
+                    refused = r
+                    break
+                time.sleep(5)
+                lowest = state()["alt"]
+            check("down refused below min alt (0.5 m)", refused is not None and "הנמוך ביותר" in refused["msg"]
+                  and (lowest is None or lowest >= 0.45), "lowest %.2f m · %s" % (lowest or -1, refused and refused["msg"]))
+            r = api("/api/cmd", {"cmd": "up"}); time.sleep(5)
+
+            # phone disconnect: stop polling for 3 s while moving -> one hold, no landing
+            r = api("/api/cmd", {"cmd": "forward"})
+            time.sleep(3)  # nothing polls the server now
+            s = state()
+            check("phone disconnect -> one hold, still GUIDED and flying",
+                  s["mode"] == "GUIDED" and s["alt"] > 0.4 and any("מרחף במקום" in e for e in s["events"]),
+                  s["events"][-2] if len(s["events"]) > 1 else "")
+
+            # pilot takes back control with the switch: Pi commands refused at once
+            for _ in range(5):
+                rc(1100, 1500); time.sleep(0.2)
+            s = wait(lambda s: s["mode"] == "ALT_HOLD", 5)
+            r = api("/api/cmd", {"cmd": "right"})
+            check("switch back to manual -> Pi refused", s["mode"] == "ALT_HOLD" and not r["ok"], r["msg"])
+
+            for _ in range(5):
+                rc(1800); time.sleep(0.2)
+            wait(lambda s: s["mode"] == "GUIDED", 5)
+            r = api("/api/cmd", {"cmd": "land"})
+            s = wait(lambda s: not s["armed"] or (s["alt"] is not None and s["alt"] < 0.1), 40)
+            check("land", r["ok"] and (s["alt"] is None or s["alt"] < 0.2), "alt=%s mode=%s" % (s["alt"], s["mode"]))
+
+            # black box: the flight was recorded and converts for the flights player
+            s = wait(lambda s: not s["armed"], 20)
+            time.sleep(14)  # recording closes 10 s after disarm
+            fdir = os.path.join(work, "flights")
+            tlogs = sorted(f for f in os.listdir(fdir) if f.endswith(".tlog") and not f.endswith("-ground.tlog")) \
+                if os.path.isdir(fdir) else []
+            check("black box: one flight .tlog recorded", len(tlogs) == 1, str(tlogs))  # (before the phone-takeoff flight)
+            if tlogs:
+                sys.path.insert(0, os.path.join(ROOT, "dronepi"))
+                import flightlog
+                out = os.path.join(work, "converted")
+                meta = flightlog.convert(os.path.join(fdir, tlogs[0]), out)
+                keys = {c["key"] for c in meta["channels"]}
+                ev = json.load(open(os.path.join(out, "events.json"), encoding="utf-8"))["events"]
+                check("black box converts: path, alt, range, att + Pi commands",
+                      {"pos.x", "alt", "range.down", "att.roll"} <= keys and "paths" in meta["extras"]
+                      and any(e[1].startswith("PI: ") for e in ev),
+                      "%.0f s, %d channels, %d events" % (meta["duration_s"], len(keys), len(ev)))
+
+            # takeoff from the phone, from the ground: switch on Pi, motors off, long-press takeoff.
+            # Either it takes off (the EKF kept a position on the ground) or it is refused and the
+            # motors are not left running on the ground.
+            for _ in range(5):
+                rc(1100, 1000); time.sleep(0.2)
+            for _ in range(5):
+                rc(1800, 1000); time.sleep(0.2)
+            s = wait(lambda s: s["mode"] == "GUIDED", 10)
+
+            # ARM button: motors on, then DISARM (one tap) turns them off
+            r = api("/api/cmd", {"cmd": "arm"})
+            s = wait(lambda s: s["armed"], 5)
+            check("ARM from the phone: motors start on the ground", r["ok"] and s["armed"] and s["landed"], r["msg"])
+            r = api("/api/cmd", {"cmd": "disarm"})
+            s = wait(lambda s: not s["armed"], 5)
+            check("DISARM from the phone: motors stop", r["ok"] and not s["armed"], r["msg"])
+            # ARM and no takeoff: the motors do not keep running on the ground
+            r = api("/api/cmd", {"cmd": "arm"})
+            t0 = time.time()
+            s = wait(lambda s: not s["armed"], 25)
+            check("ARM without takeoff: motors stop by themselves", r["ok"] and not s["armed"],
+                  "stopped after %.0f s" % (time.time() - t0))
+            # ARM, then takeoff (Gal's order)
+            r = api("/api/cmd", {"cmd": "arm"})
+            s = wait(lambda s: s["armed"], 5)
+            time.sleep(3)
+            r2 = api("/api/cmd", {"cmd": "takeoff"})
+            s = wait(lambda s: s["alt"] is not None and s["alt"] > 0.7, 20)
+            check("ARM then takeoff: climbs to ~1 m", r["ok"] and r2["ok"] and s["armed"] and 0.7 < s["alt"] < 1.4,
+                  "%s / %s, alt=%s" % (r["msg"], r2["msg"], s["alt"]))
+            r = api("/api/cmd", {"cmd": "disarm"})
+            check("DISARM refused in the air", not r["ok"] and s["armed"], r["msg"])
+            api("/api/cmd", {"cmd": "land"})
+            s = wait(lambda s: not s["armed"], 40)
+            check("land after ARM+takeoff", not s["armed"])
+            for _ in range(5):
+                rc(1100, 1000); time.sleep(0.2)
+            for _ in range(5):
+                rc(1800, 1000); time.sleep(0.2)
+            s = wait(lambda s: s["mode"] == "GUIDED", 10)
+
+            # takeoff in one press (the motors start by themselves)
+            r = api("/api/cmd", {"cmd": "takeoff"})
+            print("   phone takeoff from the ground:", r)
+            s = wait(lambda s: s["alt"] is not None and s["alt"] > 0.7, 20)
+            check("phone takeoff from the ground: motors start, climbs to ~1 m",
+                  r["ok"] and s["armed"] and 0.7 < s["alt"] < 1.4, "%s, alt=%s" % (r["msg"], s["alt"]))
+            api("/api/cmd", {"cmd": "land"})
+            s = wait(lambda s: not s["armed"], 40)
+            check("land after phone takeoff", not s["armed"])
 
         # height 0 like Gal's drone: the floor sensor reads 0 on the ground, so no position there.
         # ARM and takeoff from the phone still work: GUIDED_NOGPS climb until a position, then GUIDED.
@@ -353,7 +358,7 @@ def main():
         s = wait(lambda s: not s["armed"], 5)
         check("height 0: DISARM", r["ok"] and not s["armed"], r["msg"])
         r = api("/api/cmd", {"cmd": "takeoff"})
-        s = wait(lambda s: s["mode"] == "GUIDED" and s["alt"] is not None and s["alt"] > 0.6, 30)
+        s = wait(lambda s: s["mode"] == "GUIDED" and s["alt"] is not None and s["alt"] > 0.6, 60)
         time.sleep(4); s = state()
         check("height 0: takeoff from the phone climbs, gets a position, hovers in GUIDED",
               r["ok"] and s["armed"] and s["mode"] == "GUIDED" and 0.6 < (s["alt"] or 0) < 1.6,
@@ -366,21 +371,22 @@ def main():
         check("height 0: land", not s["armed"])
         pilot.mav.param_set_send(1, 1, b"SIM_SONAR_OFFSET", 0.05, 9)
 
-        # ground check: phone connected, motors off -> a short "-ground" recording that converts
-        time.sleep(14)  # let the flight recording close
-        before = set(os.listdir(fdir))
-        t_end = time.time() + 6
-        while time.time() < t_end:
-            state(); time.sleep(0.3)
-        time.sleep(14)  # phone gone -> the recording closes 10 s later
-        new_ground = sorted(f for f in set(os.listdir(fdir)) - before if f.endswith("-ground.tlog"))
-        ok = False; info = str(new_ground)
-        if new_ground:
-            meta = flightlog.convert(os.path.join(fdir, new_ground[-1]), os.path.join(work, "ground"))
-            keys = {c["key"] for c in meta["channels"]}
-            ok = {"alt", "range.down"} <= keys and "ground check" in meta["title"]
-            info = "%s, %.0f s, %s" % (new_ground[-1], meta["duration_s"], meta["title"])
-        check("ground check recorded while the phone is connected (no motors)", ok, info)
+        if not args.quick:
+            # ground check: phone connected, motors off -> a short "-ground" recording that converts
+            time.sleep(14)  # let the flight recording close
+            before = set(os.listdir(fdir))
+            t_end = time.time() + 6
+            while time.time() < t_end:
+                state(); time.sleep(0.3)
+            time.sleep(14)  # phone gone -> the recording closes 10 s later
+            new_ground = sorted(f for f in set(os.listdir(fdir)) - before if f.endswith("-ground.tlog"))
+            ok = False; info = str(new_ground)
+            if new_ground:
+                meta = flightlog.convert(os.path.join(fdir, new_ground[-1]), os.path.join(work, "ground"))
+                keys = {c["key"] for c in meta["channels"]}
+                ok = {"alt", "range.down"} <= keys and "ground check" in meta["title"]
+                info = "%s, %.0f s, %s" % (new_ground[-1], meta["duration_s"], meta["title"])
+            check("ground check recorded while the phone is connected (no motors)", ok, info)
     finally:
         for pr in procs:
             if isinstance(pr, threading.Event):

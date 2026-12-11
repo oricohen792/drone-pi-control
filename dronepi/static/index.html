@@ -223,7 +223,7 @@ function render(){
   $('newVer').style.display = behind ? 'block' : 'none';
   if (behind) $('newVerWhat').textContent = (v.behind === 1 ? 'שינוי אחד' : v.behind + ' שינויים') + ' מאז הגרסה שלך' + (st.armed ? ' · אפשר לעדכן אחרי הנחיתה' : '');
   $('verInfo').textContent = !linkOk || !v.current ? '' :
-    'גרסה ' + v.current + (v.behind > 0 ? ' · יש חדשה: ' + v.latest : v.behind === 0 ? ' · מעודכנת (נבדק ב-' + v.checked + ')' : '');
+    'גרסה ' + v.current + (v.error ? ' · לא הצלחתי לבדוק אם יש חדשה (אין ל-Pi אינטרנט?) ' + (v.checked || '') : v.behind > 0 ? ' · יש חדשה: ' + v.latest : v.behind === 0 ? ' · מעודכנת (נבדק ב-' + v.checked + ')' : '');
   $('arm').disabled = !(fcOk && st.can_takeoff && (idle || !st.armed));
   $('alt').textContent = 'גובה ' + (fcOk && st.alt!=null ? st.alt.toFixed(1)+" מ'" : '—');
   if (st && st.limits) {

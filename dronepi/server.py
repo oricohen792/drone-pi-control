@@ -47,8 +47,10 @@ STREAMS = {
 
 STALE_S = 2.5          # a sensor older than this counts as missing
 TAKEOFF_GUARD_S = 8    # motors started from the phone but not off the ground by then -> stop them
-NOPOS_CLIMB_S = 10   # takeoff without a ground position: climb at most this long waiting for one
-NOPOS_THRUST = 0.20  # first real test: 20% (below 0.5 the drone does not climb). 0.5 = hold height, 0.62 = gentle climb
+NOPOS_CLIMB_S = 30   # takeoff without a ground position: slow climb at most this long waiting for one
+NOPOS_RATE = 1.0 / 30  # climb speed until there is a position, m/s (Gal: about 1 m in half a minute)
+NOPOS_THRUST = 0.20  # GUIDED_NOGPS thrust at the start of the ramp (0.5 = hold height, above = climb)
+NOPOS_THRUST_MAX = 0.65   # the ramp never goes above this
 MODE_GUIDED, MODE_GUIDED_NOGPS = 4, 20
 ARM_GUARD_S = 10     # motors idling on the ground after ARM, waiting for the takeoff press
 STATUS_REPORT_S = 60    # how often the Pi tells the server its version (when it has internet)
@@ -82,6 +84,7 @@ class Drone:
         self.guard_id = 0     # newest motors-on-the-ground guard
         self.version = {}     # {current, latest, behind, what, checked} from version_checker
         self.climbing = False # takeoff from height 0 in progress
+        self.check_version_now = False
 
     # ---------- link ----------
     def connect(self):
@@ -355,6 +358,7 @@ class Drone:
         if not self.phone_was_connected:
             self.phone_was_connected = True
             self.ground_capped = False
+            self.check_version_now = True
             self.event("טלפון מחובר")
 
     def watchdog(self, now):
@@ -431,6 +435,8 @@ class Drone:
         q = [1.0, 0.0, 0.0, 0.0]               # level, keep heading
         mask = 0b00000111                       # ignore body rates, use attitude + thrust
         t0 = time.time()
+        thrust = min(self.cfg.nopos_thrust, NOPOS_THRUST_MAX)
+        lift = None                             # (time, height) when the drone left the ground
         self.climbing = True
         try:
             while time.time() - t0 < NOPOS_CLIMB_S:
@@ -449,8 +455,24 @@ class Drone:
                         if lp and rng < self.cfg.takeoff_alt:
                             self._offset(0, 0, -(self.cfg.takeoff_alt - rng))
                         return
+                # Gal's takeoff: start low, rise quickly to "hold height" (0.5), then add thrust slowly
+                # until the floor sensor shows the drone left the ground; from there follow a slow
+                # climb line (NOPOS_RATE) by the height gauge: behind the line -> a bit more thrust,
+                # ahead of it -> less
+                now = time.time()
+                if thrust < 0.5:
+                    thrust += 0.01
+                elif rng < 0.03:
+                    thrust += 0.002
+                else:
+                    if lift is None:
+                        lift = (now, rng)
+                        self.event("התרומם – ממשיך בעלייה איטית (%.0f ס\"מ בשנייה)" % (self.cfg.climb_rate * 100))
+                    err = lift[1] + self.cfg.climb_rate * (now - lift[0]) - rng
+                    thrust += 0.001 if err > 0.02 else -0.002 if err < -0.02 else 0.0
+                thrust = max(0.2, min(NOPOS_THRUST_MAX, thrust))
                 self.mav.mav.set_attitude_target_send(
-                    0, self.target[0], self.target[1], mask, q, 0, 0, 0, self.cfg.nopos_thrust)
+                    0, self.target[0], self.target[1], mask, q, 0, 0, 0, thrust)
                 time.sleep(0.1)
             # no position: come down
             self.mav.mav.command_long_send(self.target[0], self.target[1],
@@ -540,9 +562,7 @@ class Drone:
                 self.guard_id += 1                # the climb replaces the ARM guard
                 threading.Thread(target=self._climb_to_position, daemon=True).start()
                 self.event("המראה מגובה 0 (בלי מיקום) – מטפס עד שיש מיקום")
-                if self.cfg.nopos_thrust <= 0.5:
-                    return True, "בדיקת המראה ב-%d%% גז – המנועים מסתובבים 10 שניות בלי להתרומם, ואז כיבוי" % round(self.cfg.nopos_thrust * 100)
-                return True, "ממריא – עולה לאט עד שיש מיקום ואז מרחף"
+                return True, "ממריא לאט – מתחיל ב-%d%% גז, עולה בערך מטר בחצי דקה, ואז מרחף" % round(self.cfg.nopos_thrust * 100)
             if not st["armed"]:
                 # from the ground: the Pi starts the motors itself (the switch is already on Pi,
                 # so the pilot chose this; switching back to the remote takes over at any moment)
@@ -788,7 +808,15 @@ def version_checker(drone, cfg):
             except Exception as e:  # no internet / not a git checkout: say nothing new
                 drone.version = dict(drone.version, error=str(e)[:120], checked=time.strftime("%H:%M"))
                 log.info("version check: %s", e)
-        time.sleep(VERSION_CHECK_S)
+        # next check: every VERSION_CHECK_S, every 60 s while a phone is connected,
+        # and right away when a phone connects (so the pilot sees a new version at once)
+        drone.check_version_now = False
+        t0 = time.time()
+        while not drone.check_version_now:
+            wait_s = 60 if drone.phone_was_connected else VERSION_CHECK_S
+            if time.time() - t0 >= wait_s:
+                break
+            time.sleep(2)
 
 
 def status_reporter(drone, cfg):
@@ -846,6 +874,8 @@ def main():
                    help="(default now) flight commands on; the switch on the remote decides who controls")
     p.add_argument("--nopos-thrust", type=float, default=NOPOS_THRUST,
                    help="GUIDED_NOGPS thrust for takeoff from height 0 (0.5 = no climb, 0.62 = gentle climb)")
+    p.add_argument("--climb-rate", type=float, default=NOPOS_RATE,
+                   help="climb speed of the height-0 takeoff until there is a position, m/s")
     p.add_argument("--test-mode", action="store_true",
                    help="start read-only: the buttons are shown but send nothing")
     p.add_argument("--step", type=float, default=0.5, help="move step, m")
