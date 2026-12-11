@@ -222,6 +222,14 @@ def main():
             check("odd step size falls back to 0.5 m", r["ok"] and 0.3 < after2[0] - after[0] < 0.8,
                   "moved %.2f m" % (after2[0] - after[0]))
 
+            # like the real flight: the pilot takes over, then gives control back to the Pi, and the
+            # FIRST command after that is "home" (on Gal's drone the speed limit was lost in this case)
+            for _ in range(8):
+                rc(1100, 1500); time.sleep(0.2)
+            wait(lambda s: s["mode"] != "GUIDED", 5)
+            for _ in range(8):
+                rc(1800, 1500); time.sleep(0.2)
+            wait(lambda s: s["mode"] == "GUIDED", 5)
             s = state()
             r = api("/api/cmd", {"cmd": "home"})
             vmax, t_end, prev = 0.0, time.time() + 6, None

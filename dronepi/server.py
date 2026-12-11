@@ -755,6 +755,7 @@ class Drone:
             self.mav.mav.set_position_target_local_ned_send(
                 0, self.target[0], self.target[1], mavutil.mavlink.MAV_FRAME_LOCAL_NED, mask,
                 self.home[0], self.home[1], lp.z, 0, 0, 0, 0, 0, 0, att.yaw if att else 0, 0)
+            self._slow()   # again AFTER the target: the first target after taking control resets the speed
             self.last_move = time.time()
             self.event("חזרה לנקודת ההמראה (%.1f מ')" % dist)
             return True, "חוזר לנקודת ההמראה (%.1f מ')" % dist
@@ -780,6 +781,7 @@ class Drone:
                     return False, "זה הגובה הנמוך ביותר (%.1f מ') – כדי לנחות, לחץ נחיתה" % self.cfg.min_alt
             self._slow()
             self._offset(f, r, d)
+            self._slow()   # again after the target (see "home")
             self.last_move = time.time()
             names = {"forward": "קדימה", "back": "אחורה", "left": "שמאלה",
                      "right": "ימינה", "up": "למעלה", "down": "למטה"}
