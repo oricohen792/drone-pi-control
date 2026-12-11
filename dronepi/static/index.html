@@ -241,7 +241,7 @@ function render(){
   $('wifiBtn').disabled = !!(st && st.armed);
   $('wifiInfo').textContent = !linkOk || !wf.active ? '' : 'ה-Pi ברשת: ' + wf.active + (wf.on_hotspot ? ' (הרשת של הרחפן, בלי אינטרנט)' : '');
   const cl = (st && st.cloud) || {};
-  $('cloudInfo').textContent = !linkOk || !cl.at ? '' : cl.ok ? 'דיווח לשרת ההקלטות: תקין (' + cl.at + ')'
+  $('cloudInfo').textContent = !linkOk || !cl.at ? '' : cl.ok ? 'דיווח לשרת ההקלטות: תקין (' + cl.at + ')' + (cl.msg ? ' · ' + cl.msg : '')
     : 'דיווח לשרת ההקלטות נכשל (' + cl.at + '): ' + cl.msg;
   // newer version on GitHub? (the Pi checks every few minutes; "עדכון תוכנה" brings it)
   const v = (st && st.version) || {};

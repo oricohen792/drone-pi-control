@@ -1,0 +1,14 @@
+
+# drone-pi fallback over plain HTTP on the bare IP: some networks break HTTPS to *.sslip.io
+# (the Pi got "hostname mismatch"), so the Pi falls back to this for uploads and status only.
+http://16.76.185.174 {
+	handle /api/flights* {
+		request_body {
+			max_size 300MB
+		}
+		reverse_proxy 127.0.0.1:3410
+	}
+	handle {
+		respond 404
+	}
+}

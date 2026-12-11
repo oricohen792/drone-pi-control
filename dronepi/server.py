@@ -53,8 +53,31 @@ class _PinnedHandler(urllib.request.HTTPSHandler):
 _cloud = urllib.request.build_opener(_PinnedHandler(context=ssl.create_default_context()))
 
 
+CLOUD = {"via": "", "https_err": "", "http_until": 0.0}
+
+
 def cloud_open(req, timeout):
-    return _cloud.open(req, timeout=timeout)
+    """Talk to the black-box server. First HTTPS (straight to the IP, certificate checked).
+    If the network breaks that (Gal's office: "hostname mismatch"), fall back to plain HTTP on the
+    server's bare IP, and keep using it for 10 minutes before trying HTTPS again.
+    Only flight logs and status go this way, never commands."""
+    url = req.full_url
+    m = re.match(r"https://[^/]*?(\d+)-(\d+)-(\d+)-(\d+)\.sslip\.io(/.*)$", url)
+    if time.time() >= CLOUD["http_until"] or not m:
+        try:
+            r = _cloud.open(req, timeout=timeout)
+            CLOUD["via"], CLOUD["https_err"] = "https", ""
+            return r
+        except Exception as e:
+            if not m:
+                raise
+            CLOUD["https_err"] = str(e)[:160]
+            CLOUD["http_until"] = time.time() + 600
+    plain = urllib.request.Request("http://%s%s" % (".".join(m.groups()[:4]), m.group(5)),
+                                   data=req.data, method=req.get_method(), headers=dict(req.header_items()))
+    r = urllib.request.urlopen(plain, timeout=timeout)
+    CLOUD["via"] = "http"
+    return r
 STATIC = os.path.join(HERE, "static")
 log = logging.getLogger("dronepi")
 
@@ -887,11 +910,13 @@ def status_reporter(drone, cfg):
             body = json.dumps({"version": v.get("current"), "latest": v.get("latest"), "behind": v.get("behind"),
                                "checked": v.get("checked"), "flight_enabled": cfg.enable_flight,
                                "armed": drone.armed(), "mode": drone.mode(),
-                               "phone": drone.phone_was_connected}).encode()
+                               "phone": drone.phone_was_connected,
+                               "via": CLOUD["via"], "https_err": CLOUD["https_err"]}).encode()
             req = urllib.request.Request(url, data=body, method="POST",
                                          headers={"X-Flight-Key": cfg.upload_key, "Content-Type": "application/json"})
             cloud_open(req, 10).read()
-            drone.cloud = {"ok": True, "at": time.strftime("%H:%M"), "msg": ""}
+            drone.cloud = {"ok": True, "at": time.strftime("%H:%M"),
+                           "msg": "" if CLOUD["via"] == "https" else "דרך עוקפת (HTTP), כי המאובטחת נכשלה ברשת הזאת"}
         except Exception as e:
             drone.cloud = {"ok": False, "at": time.strftime("%H:%M"), "msg": str(e)[:140]}
             log.info("status report later: %s", e)
