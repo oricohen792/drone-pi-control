@@ -16,6 +16,8 @@ Safety model (agreed with the pilot):
 Only dependency: pymavlink (stdlib HTTP server, no Flask).
 """
 import collections
+import gzip
+import queue
 import argparse
 import json
 import logging
@@ -161,6 +163,10 @@ class Drone:
         self.check_version_now = False
         self.wifi = {}        # {active, hotspot, on_hotspot}, kept current by a watcher thread
         self.cloud = {}       # last report to the black-box server: {ok, at, msg}
+        self.fclog_q = queue.Queue()   # LOG_ENTRY / LOG_DATA from the FC, for fclog_fetcher
+        self.fclog_check = True        # look for new FC logs (at start, and after every disarm)
+        self.fclog_stop = False        # stop a running download now (someone wants to arm)
+        self.fclog = {}                # for the page: {state, msg}
         self.tlog_lock = threading.Lock()   # several threads write to the log
         self.params, self.fw = {}, ""       # FC parameters and firmware version
         self.params_dirty, self.params_t = False, 0.0
@@ -251,6 +257,13 @@ class Drone:
                 continue
             if t == "HEARTBEAT" and m.get_srcSystem() != self.target[0]:
                 continue  # ignore other GCSs / ourselves
+            if t in ("LOG_ENTRY", "LOG_DATA"):      # the FC's own log being downloaded: not part of the recording
+                self.fclog_q.put(m)
+                continue
+            if t == "STATUSTEXT" and m.text.startswith("Arm:") and "ownloading logs" in m.text:
+                # the FC refused to arm because of our download: give way at once. ("PreArm: Downloading logs"
+                # is only its routine reminder every 30 s; stopping on that would never finish a download.)
+                self.fclog_stop = True
             self.record(m)
             if t == "DISTANCE_SENSOR" and self.home is None and m.current_distance <= HOME_GROUND_CM:
                 self.ground_t = time.time()          # still on the floor
@@ -303,6 +316,8 @@ class Drone:
                 lp = self.get("LOCAL_POSITION_NED")
                 self.home = None   # set in the air, once the position is real (see below)
                 self.pos_hist.clear(); self.ground_t = 0
+            if self.was_armed and not armed:
+                self.fclog_check = True             # a flight just ended: its FC log is ready
             self.was_armed = armed
             phone = self.phone_was_connected and now - self.last_phone < PHONE_TIMEOUT_S
             ground_open = phone and not self.ground_capped
@@ -478,6 +493,7 @@ class Drone:
             "version": self.version,
             "wifi": self.wifi,
             "cloud": self.cloud,
+            "fclog": self.fclog,
             "home": [round(self.home[0], 2), round(self.home[1], 2)] if self.home else None,
             "limits": {"step": self.cfg.step, "long_step": self.cfg.long_step, "max_alt": self.cfg.max_alt,
                        "min_alt": self.cfg.min_alt, "takeoff_alt": self.cfg.takeoff_alt},
@@ -538,6 +554,9 @@ class Drone:
 
     def _start_motors(self):
         """Ask the FC to start the motors (GUIDED, on the ground). Returns (ok, message)."""
+        if self.fclog.get("state") == "downloading":     # the FC does not arm while its log is being downloaded
+            self.fclog_stop = True
+            time.sleep(1.0)
         n0 = self.statustext_n
         self.mav.mav.command_long_send(
             self.target[0], self.target[1],
@@ -890,6 +909,10 @@ def uploader(drone, cfg):
         if drone.armed() or cfg.requests_only:
             continue
         try:
+            upload_fclogs(drone, cfg)
+        except Exception as e:
+            log.info("FC log upload later: %s", e)
+        try:
             names = sorted(os.listdir(cfg.flights_dir))
         except FileNotFoundError:
             continue
@@ -927,6 +950,142 @@ def uploader(drone, cfg):
             except Exception as e:
                 log.info("upload %s later: %s", fid, e)
                 break  # no internet: try again next round
+
+
+def fclog_fetcher(drone, cfg):
+    """The flight controller keeps its own full log on its SD card (hundreds of samples a second,
+    the EKF's inner numbers) - far more than it streams to us. After every flight, with the motors
+    off, download the new log files as they are (fc-log/<session>__<number>.bin); the uploader sends
+    them to the server. Nothing is processed here. Needs LOG_BACKEND_TYPE=1 on the FC.
+    The FC does not arm during a download, so any wish to arm stops it at once; it resumes later."""
+    d = os.path.join(cfg.flights_dir, "fc-log")
+    state_f = os.path.join(d, "seen.json")
+    mav = lambda: drone.mav.mav
+    def drain():
+        while not drone.fclog_q.empty():
+            drone.fclog_q.get_nowait()
+    def entries():
+        drain()
+        mav().log_request_list_send(drone.target[0], drone.target[1], 0, 0xffff)
+        got, end = {}, time.time() + 4
+        while time.time() < end:
+            try:
+                m = drone.fclog_q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if m.get_type() == "LOG_ENTRY" and m.num_logs:
+                got[m.id] = m.size
+                if len(got) >= m.num_logs:
+                    break
+        return got
+    quiet_since = 0
+    while True:
+        time.sleep(3)
+        try:
+            if drone.mav is None or drone.armed() or not drone.fclog_check or cfg.requests_only:
+                quiet_since = 0
+                continue
+            quiet_since = quiet_since or time.time()
+            if time.time() - quiet_since < 8:          # let the FC close the file after the motors stop
+                continue
+            os.makedirs(d, exist_ok=True)
+            try:
+                seen = json.load(open(state_f))
+            except Exception:
+                seen = None
+            logs = entries()
+            if not logs:
+                off = drone.params.get("LOG_BACKEND_TYPE") == 0
+                drone.fclog = {"state": "none", "msg": "הבקר לא שומר לוג מלא (LOG_BACKEND_TYPE=0)" if off else "אין לוגים בבקר"}
+                drone.fclog_check = False
+                continue
+            if seen is None:                           # first time: what is already on the card is not ours to fetch
+                seen = {"%d:%d" % kv: "old" for kv in logs.items()}
+                json.dump(seen, open(state_f, "w"))
+            todo = sorted(i for i, size in logs.items() if size > 0 and "%d:%d" % (i, size) not in seen)
+            tl = sorted(n for n in os.listdir(cfg.flights_dir) if n.endswith(".tlog") and "-ground" not in n)
+            session = "gal-" + tl[-1][:-5] if tl else "gal-" + time.strftime("%Y%m%d-%H%M%S")
+            drone.fclog_stop = False
+            for i in todo:
+                size, name = logs[i], "%s__%d.bin" % (session, i)
+                part = os.path.join(d, "log%d.part" % i)        # kept when a download is interrupted, and continued
+                ofs, last_rx, last_req = 0, time.time(), 0
+                # the FC keeps writing to the same log file until it is switched off: if we already have the
+                # first part of this log from an earlier flight, copy it and download only what was added
+                have = [(int(k.split(":")[1]), v) for k, v in seen.items() if k.split(":")[0] == str(i) and v != "old"]
+                have = [(sz, nm) for sz, nm in have if sz < size and os.path.exists(os.path.join(d, nm))
+                        and os.path.getsize(os.path.join(d, nm)) == sz]
+                if os.path.exists(part) and 0 < os.path.getsize(part) <= size and (not have or os.path.getsize(part) > max(have)[0]):
+                    ofs = os.path.getsize(part)                  # an interrupted download of this same log: go on from there
+                elif have:
+                    ofs, base = max(have)
+                    shutil.copy(os.path.join(d, base), part)
+                elif os.path.exists(part):
+                    os.remove(part)
+                drain()
+                with open(part, "ab" if ofs else "wb") as f:
+                    while ofs < size:
+                        if drone.armed() or drone.fclog_stop:
+                            break
+                        now = time.time()
+                        if now - last_req > 2 and now - last_rx > 1.5 or last_req == 0:   # (re)ask from where we are
+                            mav().log_request_data_send(drone.target[0], drone.target[1], i, ofs, size - ofs)
+                            last_req = now
+                        try:
+                            m = drone.fclog_q.get(timeout=0.5)
+                        except queue.Empty:
+                            if time.time() - last_rx > 30:
+                                break
+                            continue
+                        if m.get_type() != "LOG_DATA" or m.id != i:
+                            continue
+                        if m.ofs != ofs:               # a piece got lost or came twice: ask again from our position
+                            if m.ofs > ofs and time.time() - last_req > 0.5:
+                                mav().log_request_data_send(drone.target[0], drone.target[1], i, ofs, size - ofs)
+                                last_req = time.time()
+                            continue
+                        if m.count == 0:
+                            break
+                        f.write(bytes(m.data[:m.count])); ofs += m.count; last_rx = time.time()
+                        drone.fclog = {"state": "downloading", "msg": "מוריד את הלוג המלא מהבקר: %d%% (התנעה עוצרת את ההורדה)" % (100 * ofs // size)}
+                mav().log_request_end_send(drone.target[0], drone.target[1])
+                if ofs < size:                         # stopped: the part stays, the rest comes after the next disarm / in a while
+                    drone.fclog = {"state": "waiting", "msg": "הורדת הלוג מהבקר נעצרה – תימשך כשהמנועים כבויים"}
+                    break
+                os.replace(part, os.path.join(d, name))
+                seen["%d:%d" % (i, size)] = name
+                json.dump(seen, open(state_f, "w"))
+                log.info("FC log %d downloaded: %s (%d bytes)", i, name, size)
+                drone.event("הלוג המלא של הבקר (%d) ירד: %.1f מ\"ב" % (i, size / 1e6))
+            else:
+                drone.fclog_check = False
+                if drone.fclog.get("state") != "none" or todo:
+                    drone.fclog = {"state": "ok", "msg": "הלוג המלא של הבקר ירד" if todo else ""}
+                continue
+            time.sleep(20)                             # stopped half way: wait a little, then look again
+        except Exception as e:
+            log.info("FC log download: %s", e)
+            time.sleep(10)
+
+
+def upload_fclogs(drone, cfg):
+    """Send downloaded FC logs to the server, each next to its session. As they are (gzip only)."""
+    d = os.path.join(cfg.flights_dir, "fc-log")
+    if not os.path.isdir(d):
+        return
+    for name in sorted(os.listdir(d)):
+        src = os.path.join(d, name)
+        if not name.endswith(".bin") or os.path.exists(src + ".uploaded"):
+            continue
+        session, num = name[:-4].split("__")
+        with open(src, "rb") as f:
+            body = gzip.compress(f.read(), 6)
+        req = urllib.request.Request(cfg.upload_url.rsplit("/", 1)[0] + "/fclog?id=%s&log=%s" % (session, num), data=body,
+                                     method="POST", headers={"X-Flight-Key": cfg.upload_key, "Content-Type": "application/gzip"})
+        with cloud_open(req, 600) as r:
+            if json.loads(r.read()).get("ok"):
+                open(src + ".uploaded", "w").write(time.strftime("%Y-%m-%d %H:%M:%S"))
+                drone.event("הלוג המלא של הבקר עלה לשרת (%s)" % num)
 
 
 def make_handler(drone, cfg):
@@ -1196,6 +1355,7 @@ def main():
 
     threading.Thread(target=link, daemon=True).start()
     threading.Thread(target=uploader, args=(drone, cfg), daemon=True).start()
+    threading.Thread(target=fclog_fetcher, args=(drone, cfg), daemon=True).start()
     threading.Thread(target=version_checker, args=(drone, cfg), daemon=True).start()
     threading.Thread(target=status_reporter, args=(drone, cfg), daemon=True).start()
     threading.Thread(target=wifi_watcher, args=(drone, cfg), daemon=True).start()

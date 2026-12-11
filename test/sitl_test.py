@@ -419,6 +419,21 @@ def main():
                 ok = {"alt", "range.down"} <= keys and "ground check" in meta["title"]
                 info = "%s, %.0f s, %s" % (new_ground[-1], meta["duration_s"], meta["title"])
             check("ground check recorded while the phone is connected (no motors)", ok, info)
+
+            # the FC's own full log: downloaded by the Pi after the flights, as it is
+            fcd = os.path.join(work, "flights", "fc-log")
+            wait(lambda s: os.path.isdir(fcd) and any(n.endswith(".bin") for n in os.listdir(fcd)) and (s.get("fclog") or {}).get("state") == "ok", 240)
+            bins = sorted(n for n in os.listdir(fcd) if n.endswith(".bin")) if os.path.isdir(fcd) else []
+            head = open(os.path.join(fcd, bins[-1]), "rb").read(2) if bins else b""
+            size = os.path.getsize(os.path.join(fcd, bins[-1])) if bins else 0
+            check("the FC's full log is downloaded after the flight", head == bytes([0xA3, 0x95]) and size > 20000,
+                  "%s, last %d bytes, state %s, files %s" % (bins[-1] if bins else "none", size, state().get("fclog"), [(b[-12:], os.path.getsize(os.path.join(fcd, b))) for b in bins]))
+            # every file must be a whole log up to its moment: a later one starts with the earlier one
+            # (only when the FC went on writing to the same log number; after a download it usually starts a new one)
+            same = [b for b in bins if b.split("__")[1] == bins[-1].split("__")[1]]
+            if len(same) > 1:
+                a = open(os.path.join(fcd, same[0]), "rb").read(); b = open(os.path.join(fcd, same[-1]), "rb").read()
+                check("a continued FC log starts with the part downloaded before", len(b) > len(a) and b[:len(a)] == a, "%d -> %d bytes" % (len(a), len(b)))
     finally:
         for pr in procs:
             if isinstance(pr, threading.Event):

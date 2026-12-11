@@ -101,6 +101,7 @@
   <div id="wifiInfo"></div>
   <button id="wifiBtn" onclick="switchWifi()"></button>
   <div id="cloudInfo" style="color:var(--mute);font-size:12px;text-align:center"></div>
+  <div id="fclogInfo" style="color:var(--mute);font-size:12px;text-align:center"></div>
   <div id="verInfo"></div>
   <button id="update" onclick="update()" style="background:none;color:var(--mute);font-weight:400;font-size:14px;text-decoration:underline">עדכון תוכנה</button>
 </main>
@@ -241,6 +242,7 @@ function render(){
   $('wifiBtn').disabled = !!(st && st.armed);
   $('wifiInfo').textContent = !linkOk || !wf.active ? '' : 'ה-Pi ברשת: ' + wf.active + (wf.on_hotspot ? ' (הרשת של הרחפן, בלי אינטרנט)' : '');
   const cl = (st && st.cloud) || {};
+  $('fclogInfo').textContent = linkOk && st && st.fclog && st.fclog.msg ? st.fclog.msg : '';
   $('cloudInfo').textContent = !linkOk || !cl.at ? '' : cl.ok ? 'דיווח לשרת ההקלטות: תקין (' + cl.at + ')' + (cl.msg ? ' · ' + cl.msg : '')
     : 'דיווח לשרת ההקלטות נכשל (' + cl.at + '): ' + cl.msg;
   // newer version on GitHub? (the Pi checks every few minutes; "עדכון תוכנה" brings it)

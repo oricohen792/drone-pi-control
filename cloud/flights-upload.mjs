@@ -16,6 +16,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 
 const PORT = +(process.env.PORT || 3410);
@@ -161,6 +162,38 @@ http.createServer((req, res) => {
     });
     return;
   }
+  // the flight controller's own full log (dataflash .bin), downloaded by the Pi after a flight: stored as it is
+  // next to the session it belongs to, as <session>/fc-log-<n>.bin
+  if (u.pathname === '/api/flights/fclog' && req.method === 'POST') {
+    if (req.headers['x-flight-key'] !== KEY) return json(res, 403, { ok: false, error: 'key' });
+    const id = u.searchParams.get('id') || '', num = u.searchParams.get('log') || '';
+    if (!ID_RE.test(id) || !/^[0-9]{1,5}$/.test(num)) return json(res, 400, { ok: false, error: 'bad id' });
+    const parts = []; let n = 0, tooBig = false;
+    req.on('data', c => { n += c.length; if (n > MAX) tooBig = true; else parts.push(c); });
+    req.on('end', () => {
+      if (tooBig) return json(res, 413, { ok: false, error: 'too big' });
+      try {
+        const bin = zlib.gunzipSync(Buffer.concat(parts));
+        if (bin.length < 3 || bin[0] !== 0xA3 || bin[1] !== 0x95) throw new Error('not a dataflash log');
+        const dst = path.join(DIR, id);
+        fs.mkdirSync(dst, { recursive: true });
+        fs.writeFileSync(path.join(dst, 'fc-log-' + num + '.bin'), bin);
+        execFileSync('chmod', ['-R', 'a+rX', dst]);
+        console.log(new Date().toISOString(), 'stored FC log', id, num, bin.length, 'bytes');
+        json(res, 200, { ok: true, id, log: +num, bytes: bin.length });
+      } catch (e) { console.error('fclog failed', id, e.message); json(res, 400, { ok: false, error: e.message }); }
+    });
+    return;
+  }
+  // which FC logs a session has (the folder listing is not public)
+  if (u.pathname === '/api/flights/fclogs' && req.method === 'GET') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const id = u.searchParams.get('id') || '';
+    if (!ID_RE.test(id)) return json(res, 400, { ok: false });
+    const dst = path.join(DIR, id);
+    const files = fs.existsSync(dst) ? fs.readdirSync(dst).filter(f => /^fc-log-\d+\.bin$/.test(f)).map(f => ({ file: f, bytes: fs.statSync(path.join(dst, f)).size })) : [];
+    return json(res, 200, { id, files });
+  }
   if (u.pathname !== '/api/flights/upload' || req.method !== 'POST') return json(res, 404, { ok: false });
   if (req.headers['x-flight-key'] !== KEY) return json(res, 403, { ok: false, error: 'key' });
   const id = u.searchParams.get('id') || '';
@@ -180,7 +213,8 @@ http.createServer((req, res) => {
       const meta = JSON.parse(fs.readFileSync(path.join(src, 'meta.json'), 'utf8'));
       if (meta.id !== id) throw new Error('meta id mismatch');
       const dst = path.join(DIR, id);
-      fs.rmSync(dst, { recursive: true, force: true });
+      // replace the session's files, but keep FC logs that arrived for it earlier
+      if (fs.existsSync(dst)) for (const f of fs.readdirSync(dst)) if (!/^fc-log-\d+\.bin$/.test(f)) fs.rmSync(path.join(dst, f), { recursive: true, force: true });
       fs.cpSync(src, dst, { recursive: true });
       execFileSync('chmod', ['-R', 'a+rX', dst]);
       const count = buildIndex();
