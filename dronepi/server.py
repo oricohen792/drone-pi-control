@@ -25,6 +25,7 @@ import threading
 import time
 import http.client
 import re
+import shutil
 import socket
 import ssl
 import urllib.request
@@ -87,11 +88,14 @@ EKF_POS_V_ABS, EKF_CONST_POS = 32, 128
 EKF_NEEDED = EKF_ATT | EKF_VEL_H | EKF_VEL_V | EKF_POS_H_REL | EKF_POS_V_ABS
 
 # Messages we ask the flight controller to stream, and how fast (Hz)
-STREAMS = {
-    "HEARTBEAT": 1, "SYS_STATUS": 2, "VFR_HUD": 4, "ATTITUDE": 4,
-    "LOCAL_POSITION_NED": 4, "GLOBAL_POSITION_INT": 4, "DISTANCE_SENSOR": 4,
-    "OPTICAL_FLOW": 4, "EKF_STATUS_REPORT": 2, "RC_CHANNELS": 2,
-    "EXTENDED_SYS_STATE": 1,
+STREAMS = {   # learning phase: record everything useful, fast (921600 baud has room)
+    "HEARTBEAT": 1, "SYS_STATUS": 2, "EXTENDED_SYS_STATE": 1, "BATTERY_STATUS": 2,
+    "ATTITUDE": 25, "ATTITUDE_TARGET": 25, "RAW_IMU": 25, "SCALED_IMU2": 10, "VIBRATION": 5,
+    "SERVO_OUTPUT_RAW": 25, "RC_CHANNELS": 10, "VFR_HUD": 10,
+    "LOCAL_POSITION_NED": 10, "GLOBAL_POSITION_INT": 10, "POSITION_TARGET_LOCAL_NED": 5,
+    "NAV_CONTROLLER_OUTPUT": 5, "EKF_STATUS_REPORT": 5,
+    "DISTANCE_SENSOR": 10, "RANGEFINDER": 10, "OPTICAL_FLOW": 10, "SCALED_PRESSURE": 5,
+    "ESC_TELEMETRY_1_TO_4": 5, "AHRS": 2, "AHRS2": 5, "POWER_STATUS": 1, "MEMINFO": 1,
 }
 
 STALE_S = 2.5          # a sensor older than this counts as missing
@@ -136,6 +140,9 @@ class Drone:
         self.check_version_now = False
         self.wifi = {}        # {active, hotspot, on_hotspot}, kept current by a watcher thread
         self.cloud = {}       # last report to the black-box server: {ok, at, msg}
+        self.tlog_lock = threading.Lock()   # several threads write to the log
+        self.params, self.fw = {}, ""       # FC parameters and firmware version
+        self.params_dirty, self.params_t = False, 0.0
 
     # ---------- link ----------
     def connect(self):
@@ -145,17 +152,52 @@ class Drone:
                 self.mav = mavutil.mavlink_connection(
                     self.device, baud=self.baud,
                     source_system=245, source_component=191)  # onboard computer, not the GCS id
+                self._tap_outgoing()
                 hb = self.mav.wait_heartbeat(timeout=10)
                 if hb is None:
                     raise TimeoutError("no heartbeat")
                 self.target = (self.mav.target_system, self.mav.target_component or 1)
                 self.event("מחובר לבקר הטיסה (sys %d)" % self.target[0])
                 self.request_streams()
+                self.request_params()
                 return
             except Exception as e:  # keep trying: the FC may still be booting
                 log.warning("connect failed: %s", e)
                 self.event("מחכה לבקר הטיסה...")
                 time.sleep(3)
+
+    def _tap_outgoing(self):
+        """Black box: also record every MAVLink message the Pi SENDS (commands, targets, thrust)."""
+        orig = self.mav.mav.send
+
+        def send(msg, *a, **k):
+            orig(msg, *a, **k)
+            try:
+                if self.tlog is not None and msg.get_type() != "HEARTBEAT":
+                    with self.tlog_lock:
+                        if self.tlog is not None:
+                            self.tlog.write(int(time.time() * 1e6).to_bytes(8, "big") + bytes(msg.get_msgbuf()))
+            except Exception:
+                pass
+        self.mav.mav.send = send
+
+    def request_params(self):
+        """Ask the FC for all its parameters and its firmware version (saved with the flights)."""
+        self.params_t = time.time()
+        self.mav.mav.param_request_list_send(self.target[0], self.target[1])
+        self.mav.mav.command_long_send(self.target[0], self.target[1],
+                                       mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE, 0, 148, 0, 0, 0, 0, 0, 0)
+
+    def save_params(self):
+        try:
+            os.makedirs(self.cfg.flights_dir, exist_ok=True)
+            tmp = os.path.join(self.cfg.flights_dir, "params.json.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"saved": time.strftime("%Y-%m-%d %H:%M:%S"), "count": len(self.params),
+                           "firmware": self.fw, "params": dict(sorted(self.params.items()))}, f, indent=0)
+            os.replace(tmp, os.path.join(self.cfg.flights_dir, "params.json"))
+        except Exception as e:
+            log.info("params not saved: %s", e)
 
     def request_streams(self):
         for name, hz in STREAMS.items():
@@ -189,6 +231,17 @@ class Drone:
             if t == "HEARTBEAT" and m.get_srcSystem() != self.target[0]:
                 continue  # ignore other GCSs / ourselves
             self.record(m)
+            if t == "PARAM_VALUE":
+                self.params[m.param_id] = round(float(m.param_value), 6)
+                self.params_dirty = True
+            elif t == "AUTOPILOT_VERSION":
+                v = m.flight_sw_version
+                self.fw = "%d.%d.%d" % (v >> 24 & 255, v >> 16 & 255, v >> 8 & 255)
+                self.params_dirty = True
+            if self.params_dirty and now - self.params_t > 8:   # the list has finished arriving
+                self.params_dirty = False
+                self.params_t = now
+                self.save_params()
             with self.lock:
                 self.msgs[t] = (time.time(), m)
                 if t == "STATUSTEXT":
@@ -241,7 +294,8 @@ class Drone:
         if self.tlog is not None:
             buf = m.get_msgbuf()
             if buf:
-                self.tlog.write(int(now * 1e6).to_bytes(8, "big") + bytes(buf))
+                with self.tlog_lock:
+                    self.tlog.write(int(now * 1e6).to_bytes(8, "big") + bytes(buf))
 
     def _close_tlog(self):
         path = self.tlog.name
@@ -261,7 +315,8 @@ class Drone:
         if self.tlog is not None:
             msg = self.mav.mav.statustext_encode(6, ("PI: " + text).encode()[:50])
             msg.pack(self.mav.mav)
-            self.tlog.write(int(time.time() * 1e6).to_bytes(8, "big") + bytes(msg.get_msgbuf()))
+            with self.tlog_lock:
+                self.tlog.write(int(time.time() * 1e6).to_bytes(8, "big") + bytes(msg.get_msgbuf()))
 
     def log_request(self, cmd, ok, msg):
         """Every request from the phone: kept for the page, appended to requests.jsonl
@@ -485,7 +540,11 @@ class Drone:
         """Takeoff from height 0 without a position: climb gently and level in GUIDED_NOGPS until
         the floor sensor reads and the EKF has a position, then switch to GUIDED and hold.
         No position in time -> LAND. The pilot's switch takes over at any moment."""
-        q = [1.0, 0.0, 0.0, 0.0]               # level, keep heading
+        # level, and KEEP THE CURRENT HEADING: q=[1,0,0,0] would mean "turn to north", which made the
+        # real drone twist at lift-off (11/12 flights). Heading is read once, before the climb.
+        att = self.get("ATTITUDE")
+        yaw = att.yaw if att else 0.0
+        q = [math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)]
         mask = 0b00000111                       # ignore body rates, use attitude + thrust
         t0 = time.time()
         thrust = min(self.cfg.nopos_thrust, NOPOS_THRUST_MAX)
@@ -736,6 +795,27 @@ def send_requests(cfg):
         log.info("requests upload later: %s", e)
 
 
+def add_extras(cfg, tlog, out):
+    """Everything else the Pi knows about this session goes up with it: the FC parameters and
+    firmware (params.json) and the Pi's own log lines from that time (pi.log)."""
+    try:
+        pj = os.path.join(cfg.flights_dir, "params.json")
+        if os.path.exists(pj):
+            shutil.copy(pj, os.path.join(out, "params.json"))
+        stamp = os.path.basename(tlog)[:15]                      # 20261211-151026
+        start = "%s-%s-%s %s:%s:%s" % (stamp[0:4], stamp[4:6], stamp[6:8], stamp[9:11], stamp[11:13], stamp[13:15])
+        end = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(os.path.getmtime(tlog) + 20))
+        lines = []
+        with open(cfg.log, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if start <= line[:19] <= end:
+                    lines.append(line)
+        with open(os.path.join(out, "pi.log"), "w", encoding="utf-8") as f:
+            f.writelines(lines[-5000:])
+    except Exception as e:
+        log.info("extras for %s: %s", tlog, e)
+
+
 def uploader(drone, cfg):
     """After a flight: convert each finished .tlog and post it to the black-box server.
 
@@ -767,6 +847,7 @@ def uploader(drone, cfg):
             try:
                 with tempfile.TemporaryDirectory() as work:
                     flightlog.convert(src, os.path.join(work, fid))
+                    add_extras(cfg, src, os.path.join(work, fid))
                     tgz = os.path.join(work, fid + ".tgz")
                     with tarfile.open(tgz, "w:gz") as tf:
                         tf.add(os.path.join(work, fid), arcname=fid)

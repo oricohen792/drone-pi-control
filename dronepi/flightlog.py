@@ -28,7 +28,27 @@ CHANNELS = {
     "rc.throttle": ("Throttle", "%", "throttle"),
     "rssi": ("Link quality", "%", "rssi"),
     "range.down": ("Range down", "m", "range"),
+    # learning phase: everything else the Pi can see
+    "thr.out": ("Throttle out (FC)", "%", "thrust"), "cmd.thrust": ("Thrust the Pi commanded", "%", "thrust"),
+    "tgt.thrust": ("Thrust target (FC)", "%", "thrust"),
+    "climb": ("Climb rate", "m/s", "climb"),
+    "mot.1": ("Motor 1", "pwm", "motors"), "mot.2": ("Motor 2", "pwm", "motors"),
+    "mot.3": ("Motor 3", "pwm", "motors"), "mot.4": ("Motor 4", "pwm", "motors"),
+    "tgt.roll": ("Roll target", "deg", "att_target"), "tgt.pitch": ("Pitch target", "deg", "att_target"),
+    "tgt.yaw": ("Yaw target", "deg", "att_target"), "cmd.yaw": ("Yaw the Pi commanded", "deg", "att_target"),
+    "flow.q": ("Flow quality", "0-255", "flow_q"),
+    "flow.x": ("Flow X", "m/s", "flow"), "flow.y": ("Flow Y", "m/s", "flow"),
+    "vibe.x": ("Vibration X", "m/s2", "vibe"), "vibe.y": ("Vibration Y", "m/s2", "vibe"), "vibe.z": ("Vibration Z", "m/s2", "vibe"),
+    "ekf.pos": ("EKF has horizontal position", "0/1", "ekf"), "armed": ("Motors armed", "0/1", "ekf"),
 }
+
+
+def _quat_euler(q):
+    w, x, y, z = q
+    roll = math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
+    pitch = math.asin(max(-1.0, min(1.0, 2 * (w * y - z * x))))
+    yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    return math.degrees(roll), math.degrees(pitch), math.degrees(yaw)
 
 
 def write_flight(out, meta, duration, series, extras):
@@ -63,6 +83,7 @@ def convert(tlog, out, vehicle="Gal's drone (ArduPilot + Raspberry Pi 5)"):
     path, events = [], []
     t0 = None
     last_mode = None
+    last_arm = None
 
     def add(key, t, v):
         S[key][0].append(t); S[key][1].append(v)
@@ -98,6 +119,22 @@ def convert(tlog, out, vehicle="Gal's drone (ArduPilot + Raspberry Pi 5)"):
                 add("battery.a", t, m.current_battery / 100.0)
         elif typ == "DISTANCE_SENSOR":
             add("range.down", t, m.current_distance / 100.0)
+        elif typ == "VFR_HUD":
+            add("thr.out", t, m.throttle); add("climb", t, m.climb)
+        elif typ == "SERVO_OUTPUT_RAW":
+            add("mot.1", t, m.servo1_raw); add("mot.2", t, m.servo2_raw)
+            add("mot.3", t, m.servo3_raw); add("mot.4", t, m.servo4_raw)
+        elif typ == "ATTITUDE_TARGET":
+            r, p_, y = _quat_euler(m.q)
+            add("tgt.roll", t, r); add("tgt.pitch", t, p_); add("tgt.yaw", t, y); add("tgt.thrust", t, m.thrust * 100)
+        elif typ == "SET_ATTITUDE_TARGET":       # what the Pi itself commanded
+            add("cmd.thrust", t, m.thrust * 100); add("cmd.yaw", t, _quat_euler(m.q)[2])
+        elif typ == "OPTICAL_FLOW":
+            add("flow.q", t, m.quality); add("flow.x", t, m.flow_comp_m_x); add("flow.y", t, m.flow_comp_m_y)
+        elif typ == "VIBRATION":
+            add("vibe.x", t, m.vibration_x); add("vibe.y", t, m.vibration_y); add("vibe.z", t, m.vibration_z)
+        elif typ == "EKF_STATUS_REPORT":
+            add("ekf.pos", t, 1.0 if (m.flags & 8 and not m.flags & 128) else 0.0)
         elif typ == "RC_CHANNELS":
             pct = lambda pwm: (pwm - 1500) / 5.0
             add("rc.roll", t, pct(m.chan1_raw)); add("rc.pitch", t, pct(m.chan2_raw))
@@ -105,6 +142,12 @@ def convert(tlog, out, vehicle="Gal's drone (ArduPilot + Raspberry Pi 5)"):
             if m.rssi not in (0, 255):
                 add("rssi", t, m.rssi / 2.54)
         elif typ == "HEARTBEAT" and m.get_srcSystem() == 1:
+            arm = bool(m.base_mode & 128)
+            add("armed", t, 1.0 if arm else 0.0)
+            if arm != last_arm:
+                if last_arm is not None:
+                    events.append([round(t, 3), "ARMED" if arm else "DISARMED"])
+                last_arm = arm
             mode = mavutil.mode_string_v10(m)
             if mode != last_mode:
                 events.append([round(t, 3), "mode " + mode])
